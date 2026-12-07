@@ -33,11 +33,17 @@ const Parser = struct {
 
 fn loadMessage(gpa: std.mem.Allocator, io: std.Io) !void {
     var parser_context: Parser = .{ .allocator = gpa };
-    var manager = vfassets.AssetManager.init(.{ .allocator = gpa, .io = io });
+    var manager = try vfassets.AssetManager.init(.{
+        .allocator = gpa,
+        .io = io,
+        // Applications choose the root from their build mode.
+        .root = .{ .filesystem = .{
+            .path = "assets",
+            .container = .directory,
+        } },
+    });
     defer manager.deinit();
 
-    // Relative names resolve next to the executable, then in app data.
-    try manager.mountAssets("", "assets", .directory);
     try manager.setDatabase(&.{
         .{ .resource = "demo.message", .path = "texts/hello.txt" },
     });
@@ -54,9 +60,9 @@ fn loadMessage(gpa: std.mem.Allocator, io: std.Io) !void {
 
 ## Usage
 
-- **Assets**: mount a directory, zip, or tar.gz by explicit container type;
-  map logical names through the registry; register `Asset(T)` parsers; release
-  `Resource(T)` handles or let a scope release them.
+- **Assets**: pass a typed root to `AssetManager.init`; map logical names
+  through the registry; register `Asset(T)` parsers; release `Resource(T)`
+  handles or let a scope release them.
 - **Localization**: load catalogs as assets and translate with locale fallback.
 - **Packaging**: call `Assets.package` from `build.zig` to install a packaged
   asset directory next to the executable.

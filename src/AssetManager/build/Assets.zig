@@ -36,7 +36,7 @@ pub fn package(
     const pack_module = b.createModule(.{
         .root_source_file = b.path("src/pack.zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = .debug,
     });
     const pack_exe = b.addExecutable(.{
         .name = "vfassets-pack",

@@ -52,6 +52,7 @@ pub fn deinit(self: *Vfs, io: Io) void {
 /// # Note
 /// The VFS takes ownership of `source` on success. Configure mounts before
 /// concurrent reads; mounting and unmounting are not synchronized with `read`.
+/// A later mount at the same prefix takes precedence over earlier mounts.
 pub fn mount(self: *Vfs, prefix: []const u8, source: Source) Allocator.Error!void {
     const normalized = try normalizePrefix(self.allocator, prefix);
     errdefer self.allocator.free(normalized);
@@ -79,7 +80,7 @@ pub fn read(self: *Vfs, io: Io, allocator: Allocator, path: []const u8) Source.R
     var best: ?*const Mount = null;
     for (self.mounts.items) |*mounted| {
         if (!mountMatches(mounted.prefix, clean_path)) continue;
-        if (best == null or mounted.prefix.len > best.?.prefix.len)
+        if (best == null or mounted.prefix.len >= best.?.prefix.len)
             best = mounted;
     }
 
@@ -145,6 +146,25 @@ test "vfs prefers the most specific mount" {
     const fallback_bytes = try vfs.read(io, allocator, "textures/ui/button.png");
     defer allocator.free(fallback_bytes);
     try std.testing.expectEqualStrings("root-button", fallback_bytes);
+}
+
+test "later mounts override equal prefixes" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var vfs = Vfs.init(allocator);
+    defer vfs.deinit(io);
+
+    try vfs.mount("", try @import("Memory.zig").create(allocator, &.{
+        .{ .path = "a.txt", .bytes = "first" },
+    }));
+    try vfs.mount("", try @import("Memory.zig").create(allocator, &.{
+        .{ .path = "a.txt", .bytes = "second" },
+    }));
+
+    const bytes = try vfs.read(io, allocator, "a.txt");
+    defer allocator.free(bytes);
+    try std.testing.expectEqualStrings("second", bytes);
 }
 
 test "vfs reports assets without a matching mount" {

@@ -2,29 +2,36 @@
 
 ## Asset root
 
-`AssetManager.mountAssets` loads a named external container in this order:
+`AssetManager.Config.root` is required. The root is either:
 
-1. The executable directory (default primary root).
-2. The system application data directory.
+- `filesystem`: a path plus an explicit `Container` type.
+- `source`: an already-created byte source, useful for embedded content and
+  tests.
 
-`Config.root = .cwd` changes the primary root; the application data root is
-still searched second. The application data root can be overridden with
-`Config.app_data`; otherwise it is resolved from `APPDATA` on Windows,
-`XDG_DATA_HOME` or `~/.local/share` on Linux, and
-`~/Library/Application Support` on macOS.
-
-`mountAssets` rejects explicit paths. Pass a plain file or directory name and
-an explicit `Container` value:
+A typical application chooses the root from its build mode:
 
 ```zig
-// The container type is explicit; the suffix is not inspected.
-try manager.mountAssets("", "assets.tar.gz", .tar_gz);
-try manager.mountAssets("", "assets", .directory);
+const root: vfassets.AssetManager.Root = if (builtin.mode == .debug)
+    .{ .filesystem = .{ .path = "assets", .container = .directory } }
+else
+    .{ .filesystem = .{ .path = "assets.tar.gz", .container = .tar_gz } };
+
+var manager = try vfassets.AssetManager.init(.{
+    .allocator = allocator,
+    .io = io,
+    .root = root,
+});
+defer manager.deinit();
 ```
 
-Use `mountDirectory` with an opened directory, or `mountZip` / `mountTarGz`
-with an explicit path, when the path is intentionally supplied by the caller.
-These explicit APIs still resolve relative paths against the primary root.
+Relative filesystem paths resolve against the current working directory;
+absolute paths are used directly. The container is explicit, so suffixes are
+never interpreted. `init` mounts the root at the empty VFS prefix.
+
+Additional sources can be mounted with `mount`, `mountMemory`,
+`mountDirectory`, `mountZip`, `mountTarGz`, or `mountAssetDirectory`. The
+path-based helpers resolve relative paths against the current working
+directory.
 
 ## Sources
 
@@ -38,9 +45,9 @@ A source returns owned bytes for a path. The manager ships with:
 - `fs.Vfs`: mounts sources at prefixes and resolves the longest matching
   prefix.
 
-Mounting transfers source ownership to the manager. `mountDirectory` accepts an
-already-open `Io.Dir`; `mountAssetDirectory` opens a path against the primary
-root. `mountAssets` searches the primary and application data roots by name.
+Mounting transfers source ownership to the manager. `init` mounts the root at
+the empty prefix; `mountDirectory` accepts an already-open `Io.Dir`, while
+`mountAssetDirectory` opens a path against the current working directory.
 
 ## Registry
 

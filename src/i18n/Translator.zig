@@ -9,6 +9,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const AssetManager = @import("../AssetManager.zig");
+const fs = @import("../fs.zig");
 const Catalog = @import("Catalog.zig");
 const locale_mod = @import("Locale.zig");
 
@@ -373,14 +374,23 @@ fn writeArgumentValue(writer: *Io.Writer, value: anytype) Io.Writer.Error!void {
     }
 }
 
+fn testManager(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    entries: []const fs.Memory.Entry,
+) !AssetManager {
+    return AssetManager.init(.{
+        .allocator = allocator,
+        .io = io,
+        .root = .{ .source = try fs.Memory.create(allocator, entries) },
+    });
+}
+
 test "translator resolves locale chains and formats messages" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
-    defer manager.deinit();
-
-    try manager.mountMemory("", &.{
+    var manager = try testManager(allocator, io, &.{
         .{ .path = "locales/zh.txt", .bytes =
         \\greeting = 你好，{0}！
         \\welcome = 欢迎，{name}！
@@ -391,6 +401,8 @@ test "translator resolves locale chains and formats messages" {
         \\button.ok = OK
         },
     });
+    defer manager.deinit();
+
     try manager.setDatabase(&.{
         .{ .resource = "locale.zh", .path = "locales/zh.txt" },
         .{ .resource = "locale.en", .path = "locales/en.txt" },
@@ -423,15 +435,14 @@ test "translator supports missing policies and errors" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
-    defer manager.deinit();
-
-    try manager.mountMemory("", &.{
+    var manager = try testManager(allocator, io, &.{
         .{ .path = "catalog.txt", .bytes =
         \\needs_arg = Hi {name}
         \\bad_placeholder = Oops {
         },
     });
+    defer manager.deinit();
+
     try manager.registerLoader(CatalogAsset, .{
         .vptr = &manager,
         .vtable = &.{ .from = parseCatalog },
@@ -462,12 +473,10 @@ test "catalogs are reference-counted assets" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
-    defer manager.deinit();
-
-    try manager.mountMemory("", &.{
+    var manager = try testManager(allocator, io, &.{
         .{ .path = "catalog.txt", .bytes = "key = value\n" },
     });
+    defer manager.deinit();
 
     var translator = try Translator.init(&manager, .{});
     try translator.loadCatalog("en", "catalog.txt");
@@ -481,12 +490,10 @@ test "unloading catalogs restores the missing policy" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
-    defer manager.deinit();
-
-    try manager.mountMemory("", &.{
+    var manager = try testManager(allocator, io, &.{
         .{ .path = "catalog.txt", .bytes = "key = value\n" },
     });
+    defer manager.deinit();
 
     var translator = try Translator.init(&manager, .{ .missing = .empty });
     defer translator.deinit();

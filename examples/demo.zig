@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const vfassets = @import("vfassets");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -31,25 +32,11 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(allocator);
 
-    var assets_name: ?[]const u8 = null;
-    var assets_container: ?vfassets.AssetManager.Container = null;
     var locale: []const u8 = "en";
-
     var index: usize = 1;
     while (index < args.len) : (index += 1) {
         const arg = args[index];
-        if (std.mem.eql(u8, arg, "--assets")) {
-            index += 1;
-            if (index >= args.len) return error.InvalidArguments;
-            assets_name = args[index];
-        } else if (std.mem.eql(u8, arg, "--assets-type")) {
-            index += 1;
-            if (index >= args.len) return error.InvalidArguments;
-            assets_container = vfassets.AssetManager.Container.parse(args[index]) orelse {
-                log.err("unknown asset container '{s}'", .{args[index]});
-                return error.InvalidArguments;
-            };
-        } else if (std.mem.eql(u8, arg, "--locale")) {
+        if (std.mem.eql(u8, arg, "--locale")) {
             index += 1;
             if (index >= args.len) return error.InvalidArguments;
             locale = args[index];
@@ -59,20 +46,8 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var manager: vfassets.AssetManager = .init(.{
-        .allocator = allocator,
-        .io = io,
-    });
+    var manager = try initManager(allocator, io);
     defer manager.deinit();
-
-    if (assets_name != null or assets_container != null) {
-        const name = assets_name orelse return error.InvalidArguments;
-        const container = assets_container orelse return error.InvalidArguments;
-        try manager.mountAssets("", name, container);
-    } else if (!try mountDefaultAssets(&manager)) {
-        log.err("no assets directory or archive found in the executable or app data roots", .{});
-        return error.AssetsNotFound;
-    }
 
     var parser_context = TextParserContext{ .allocator = allocator };
     try manager.registerLoader(Text, .{
@@ -106,24 +81,24 @@ pub fn main(init: std.process.Init) !void {
     try writer.flush();
 }
 
-fn mountDefaultAssets(manager: *vfassets.AssetManager) !bool {
-    const Candidate = struct {
-        name: []const u8,
-        container: vfassets.AssetManager.Container,
-    };
-    const candidates = [_]Candidate{
-        .{ .name = "assets.tar.gz", .container = .tar_gz },
-        .{ .name = "assets.zip", .container = .zip },
-        .{ .name = "assets", .container = .directory },
+fn initManager(allocator: Allocator, io: Io) !vfassets.AssetManager {
+    const root: vfassets.AssetManager.Root = if (builtin.mode == .debug)
+        .{ .filesystem = .{
+            .path = "examples/assets",
+            .container = .directory,
+        } }
+    else blk: {
+        const exe_dir = try std.process.executableDirPathAlloc(io, allocator);
+        const archive_path = try std.fs.path.join(allocator, &.{ exe_dir, "assets.tar.gz" });
+        break :blk .{ .filesystem = .{
+            .path = archive_path,
+            .container = .tar_gz,
+        } };
     };
 
-    for (candidates) |candidate| {
-        manager.mountAssets("", candidate.name, candidate.container) catch |err| switch (err) {
-            error.AssetNotFound => continue,
-            else => return err,
-        };
-        log.info("mounted asset container '{s}'", .{candidate.name});
-        return true;
-    }
-    return false;
+    return vfassets.AssetManager.init(.{
+        .allocator = allocator,
+        .io = io,
+        .root = root,
+    });
 }

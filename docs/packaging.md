@@ -40,22 +40,20 @@ output path for `dir` is a directory; for archive formats it is a file.
 
 ## Demo
 
-All example content lives under `examples/`:
+All example content lives under `examples/`. The demo selects its asset root
+from `builtin.mode`:
+
+- Debug: mounts `examples/assets` as a directory relative to the build working
+  directory.
+- Release modes: mount `assets.tar.gz` next to the executable.
 
 ```sh
 zig build run
-zig build install
+zig build run -Doptimize=ReleaseFast
+zig build install -Doptimize=ReleaseFast
 ./zig-out/bin/vfassets-demo --locale en
 ```
 
-With no `--assets` argument the demo searches the executable directory and
-application data roots for `assets.tar.gz`, `assets.zip`, then `assets/` with
-explicit container types. When specifying an asset name, also pass its type:
-
-```sh
-./zig-out/bin/vfassets-demo --assets assets --assets-type directory
-./zig-out/bin/vfassets-demo --assets assets.zip --assets-type zip
-```
-
-Explicit paths are rejected by `mountAssets`; use the explicit mount APIs from
-library code when a caller-provided path is required.
+Release demo runs expect the default `tar_gz` package format installed beside
+the executable. The demo does not accept asset paths; the application chooses
+and passes a typed root to `AssetManager.init`.

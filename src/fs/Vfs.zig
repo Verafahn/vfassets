@@ -1,0 +1,134 @@
+//! Virtual file system: mounts byte sources at string prefixes and resolves
+//! logical asset paths to the most specific mount.
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const Source = @import("Source.zig");
+
+const log = std.log.scoped(.@"vfassets:fs:vfs");
+
+const Vfs = @This();
+
+allocator: Allocator,
+mounts: std.ArrayListUnmanaged(Mount) = .empty,
+
+pub const Mount = struct {
+    prefix: []u8,
+    source: Source,
+};
+
+pub fn init(allocator: Allocator) Vfs {
+    return .{ .allocator = allocator };
+}
+
+pub fn deinit(self: *Vfs, io: Io) void {
+    for (self.mounts.items) |mounted| {
+        self.allocator.free(mounted.prefix);
+        mounted.source.deinit(io, self.allocator);
+    }
+    self.mounts.deinit(self.allocator);
+    self.* = undefined;
+}
+
+/// Mounts `source` at `prefix`. An empty prefix mounts at the root.
+///
+/// The VFS takes ownership of `source` on success. Files may not be mounted or
+/// unmounted concurrently with `read`; configure the VFS before handing it to
+/// the asset manager.
+pub fn mount(self: *Vfs, prefix: []const u8, source: Source) Allocator.Error!void {
+    const normalized = try normalizePrefix(self.allocator, prefix);
+    errdefer self.allocator.free(normalized);
+    try self.mounts.append(self.allocator, .{
+        .prefix = normalized,
+        .source = source,
+    });
+    log.debug("mounted source at prefix '{s}'", .{normalized});
+}
+
+pub fn read(self: *Vfs, io: Io, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
+    const clean_path = Source.normalizePath(path);
+    if (clean_path.len == 0) return error.AssetNotFound;
+
+    var best: ?*const Mount = null;
+    for (self.mounts.items) |*mounted| {
+        if (!mountMatches(mounted.prefix, clean_path)) continue;
+        if (best == null or mounted.prefix.len > best.?.prefix.len)
+            best = mounted;
+    }
+
+    const resolved = best orelse {
+        log.debug("no mount matches asset '{s}'", .{path});
+        return error.AssetNotFound;
+    };
+    const sub_path = if (resolved.prefix.len == 0)
+        clean_path
+    else
+        std.mem.trimStart(u8, clean_path[resolved.prefix.len..], "/");
+    log.debug("resolved '{s}' through prefix '{s}' as '{s}'", .{
+        path,
+        resolved.prefix,
+        sub_path,
+    });
+    return resolved.source.read(io, allocator, sub_path);
+}
+
+fn mountMatches(prefix: []const u8, path: []const u8) bool {
+    if (prefix.len == 0) return true;
+    if (!std.mem.startsWith(u8, path, prefix)) return false;
+    return path.len == prefix.len or path[prefix.len] == '/';
+}
+
+fn normalizePrefix(allocator: Allocator, prefix: []const u8) Allocator.Error![]u8 {
+    const trimmed = std.mem.trim(u8, prefix, "/\\");
+    if (trimmed.len == 0) return allocator.dupe(u8, "");
+
+    const result = try allocator.alloc(u8, trimmed.len);
+    for (trimmed, 0..) |c, i| {
+        result[i] = if (c == '\\') '/' else c;
+    }
+    return result;
+}
+
+test "vfs prefers the most specific mount" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var vfs = Vfs.init(allocator);
+    defer vfs.deinit(io);
+
+    const root = try @import("Memory.zig").create(allocator, &.{
+        .{ .path = "textures/player.png", .bytes = "root-player" },
+        .{ .path = "textures/ui/button.png", .bytes = "root-button" },
+    });
+    try vfs.mount("", root);
+
+    const mod = try @import("Memory.zig").create(allocator, &.{
+        .{ .path = "ui/button.png", .bytes = "mod-button" },
+    });
+    try vfs.mount("/mod/", mod);
+
+    const root_bytes = try vfs.read(io, allocator, "textures/player.png");
+    defer allocator.free(root_bytes);
+    try std.testing.expectEqualStrings("root-player", root_bytes);
+
+    const mod_bytes = try vfs.read(io, allocator, "mod/ui/button.png");
+    defer allocator.free(mod_bytes);
+    try std.testing.expectEqualStrings("mod-button", mod_bytes);
+
+    const fallback_bytes = try vfs.read(io, allocator, "textures/ui/button.png");
+    defer allocator.free(fallback_bytes);
+    try std.testing.expectEqualStrings("root-button", fallback_bytes);
+}
+
+test "vfs reports assets without a matching mount" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var vfs = Vfs.init(allocator);
+    defer vfs.deinit(io);
+
+    try std.testing.expectError(
+        error.AssetNotFound,
+        vfs.read(io, allocator, "anything"),
+    );
+}

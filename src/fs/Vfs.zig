@@ -63,7 +63,7 @@ pub fn read(self: *Vfs, io: Io, allocator: Allocator, path: []const u8) Source.R
     const sub_path = if (resolved.prefix.len == 0)
         clean_path
     else
-        std.mem.trimLeft(u8, clean_path[resolved.prefix.len..], "/");
+        std.mem.trimStart(u8, clean_path[resolved.prefix.len..], "/");
     log.debug("resolved '{s}' through prefix '{s}' as '{s}'", .{
         path,
         resolved.prefix,

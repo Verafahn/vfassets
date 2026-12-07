@@ -37,7 +37,7 @@ pub inline fn deinit(self: Source, io: Io, allocator: Allocator) void {
 /// Removes leading path separators. Archive and in-memory backends normalize
 /// separators when they build their lookup keys.
 pub fn normalizePath(path: []const u8) []const u8 {
-    const trimmed = std.mem.trimLeft(u8, path, "/\\");
+    const trimmed = std.mem.trimStart(u8, path, "/\\");
     if (std.mem.findScalar(u8, trimmed, '\\') == null) return trimmed;
     return trimmed;
 }

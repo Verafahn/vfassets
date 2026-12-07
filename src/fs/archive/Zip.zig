@@ -120,7 +120,7 @@ pub fn init(allocator: Allocator, bytes: []const u8) Error!Archive {
                 log.warn("refusing unsafe zip entry name '{s}'", .{raw_name});
                 return error.ArchiveCorrupt;
             },
-            else => return err,
+            error.OutOfMemory => return error.OutOfMemory,
         };
         errdefer allocator.free(name);
 
@@ -170,13 +170,15 @@ pub fn deinit(self: *Archive) void {
 }
 
 pub fn contains(self: *const Archive, path: []const u8) bool {
-    const key = normalizeKey(self.allocator, path) catch return false;
+    const clean = Source.normalizePath(path);
+    const key = normalizeKey(self.allocator, clean) catch return false;
     defer self.allocator.free(key);
     return self.entries.contains(key);
 }
 
 pub fn read(self: *const Archive, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
-    const key = normalizeKey(allocator, path) catch |err| switch (err) {
+    const clean = Source.normalizePath(path);
+    const key = normalizeKey(allocator, clean) catch |err| switch (err) {
         error.InvalidPath => return error.AssetNotFound,
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -189,7 +191,7 @@ pub fn read(self: *const Archive, allocator: Allocator, path: []const u8) Source
     const compressed = self.bytes[entry.data_offset..][0..entry.compressed_size];
     const bytes = switch (entry.method) {
         .store => try allocator.dupe(u8, compressed),
-        .deflate => inflateRaw(allocator, compressed),
+        .deflate => try inflateRaw(allocator, compressed),
         else => return error.UnsupportedFormat,
     };
     errdefer allocator.free(bytes);
@@ -443,7 +445,7 @@ fn buildStoreZip(allocator: Allocator, name: []const u8, data: []const u8) ![]u8
     std.mem.writeInt(u16, bytes[pos + 6 ..][0..2], 0, .little);
     std.mem.writeInt(u16, bytes[pos + 8 ..][0..2], 1, .little);
     std.mem.writeInt(u16, bytes[pos + 10 ..][0..2], 1, .little);
-    std.mem.writeInt(u32, bytes[pos + 12 ..][0..4], central_len, .little);
+    std.mem.writeInt(u32, bytes[pos + 12 ..][0..4], @intCast(central_len), .little);
     std.mem.writeInt(u32, bytes[pos + 16 ..][0..4], @intCast(cd_offset), .little);
     std.mem.writeInt(u16, bytes[pos + 20 ..][0..2], 0, .little);
 

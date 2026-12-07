@@ -53,7 +53,7 @@ pub fn init(allocator: Allocator, gzip_bytes: []const u8) Error!Archive {
         iterator.streamRemaining(file, &output.writer) catch |err| {
             return switch (err) {
                 error.WriteFailed => error.OutOfMemory,
-                error.ReadFailed => error.ArchiveCorrupt,
+                error.ReadFailed, error.EndOfStream => error.ArchiveCorrupt,
             };
         };
         const data = try output.toOwnedSlice();
@@ -95,13 +95,15 @@ pub fn deinit(self: *Archive) void {
 }
 
 pub fn contains(self: *const Archive, path: []const u8) bool {
-    const key = normalizeKey(self.allocator, path) catch return false;
+    const clean = Source.normalizePath(path);
+    const key = normalizeKey(self.allocator, clean) catch return false;
     defer self.allocator.free(key);
     return self.entries.contains(key);
 }
 
 pub fn read(self: *const Archive, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
-    const key = normalizeKey(allocator, path) catch |err| switch (err) {
+    const clean = Source.normalizePath(path);
+    const key = normalizeKey(allocator, clean) catch |err| switch (err) {
         error.InvalidPath => return error.AssetNotFound,
         error.OutOfMemory => return error.OutOfMemory,
     };
@@ -268,7 +270,7 @@ fn buildTar(allocator: Allocator, files: []const TestFile) ![]u8 {
 }
 
 fn gzip(allocator: Allocator, bytes: []const u8) ![]u8 {
-    var output: Io.Writer.Allocating = .init(allocator);
+    var output = try Io.Writer.Allocating.initCapacity(allocator, 4096);
     errdefer output.deinit();
     var window: [flate.max_window_len]u8 = undefined;
     var compress = try flate.Compress.init(&output.writer, &window, .gzip, .default);

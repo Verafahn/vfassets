@@ -51,7 +51,7 @@ from `builtin.mode`:
 zig build run
 zig build run -Doptimize=ReleaseFast
 zig build install -Doptimize=ReleaseFast
-./zig-out/bin/vfassets-demo --locale en
+./zig-out/bin/vfassets-demo
 ```
 
 Release demo runs expect the default `tar_gz` package format installed beside

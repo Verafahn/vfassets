@@ -50,19 +50,6 @@ pub const Container = enum {
     zip,
     /// A gzip-compressed tar archive.
     tar_gz,
-
-    /// Parses a container name.
-    ///
-    /// # Arguments
-    /// - `name`: `directory`/`dir`, `zip`, or `tar_gz`/`tar.gz`.
-    ///
-    /// # Return
-    /// The matching container, or `null` for an unknown name.
-    pub fn parse(name: []const u8) ?Container {
-        if (std.mem.eql(u8, name, "dir")) return .directory;
-        if (std.mem.eql(u8, name, "tar.gz")) return .tar_gz;
-        return std.meta.stringToEnum(Container, name);
-    }
 };
 
 /// Filesystem location and explicit container type for the manager root.

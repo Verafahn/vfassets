@@ -4,8 +4,6 @@ const vfassets = @import("vfassets");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-const log = std.log.scoped(.@"vfassets:demo");
-
 const Text = struct {
     allocator: Allocator,
     bytes: []u8,
@@ -30,21 +28,6 @@ const TextParserContext = struct {
 pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const io = init.io;
-    const args = try init.minimal.args.toSlice(allocator);
-
-    var locale: []const u8 = "en";
-    var index: usize = 1;
-    while (index < args.len) : (index += 1) {
-        const arg = args[index];
-        if (std.mem.eql(u8, arg, "--locale")) {
-            index += 1;
-            if (index >= args.len) return error.InvalidArguments;
-            locale = args[index];
-        } else {
-            log.err("unknown argument '{s}'", .{arg});
-            return error.InvalidArguments;
-        }
-    }
 
     var manager = try initManager(allocator, io);
     defer manager.deinit();
@@ -56,8 +39,6 @@ pub fn main(init: std.process.Init) !void {
     });
     try manager.setDatabase(&.{
         .{ .resource = "demo.message", .path = "texts/hello.txt" },
-        .{ .resource = "locale.en", .path = "locales/en.txt" },
-        .{ .resource = "locale.zh", .path = "locales/zh.txt" },
     });
 
     const scope = try manager.beginScope();
@@ -65,19 +46,10 @@ pub fn main(init: std.process.Init) !void {
 
     const message = try manager.load(Text, "demo.message");
 
-    var translator = try vfassets.i18n.Translator.init(&manager, .{ .fallback = "en" });
-    defer translator.deinit();
-    try translator.loadCatalog("en", "locale.en");
-    try translator.loadCatalog("zh", "locale.zh");
-
-    const greeting = try translator.translate(locale, "greeting", .{"Virtual File Assets"});
-    defer allocator.free(greeting);
-
     var stdout_buffer: [4096]u8 = undefined;
     var stdout_writer: Io.File.Writer = .init(Io.File.stdout(), io, &stdout_buffer);
     const writer = &stdout_writer.interface;
     try writer.print("asset: {s}\n", .{std.mem.trimEnd(u8, message.get().bytes, "\r\n")});
-    try writer.print("i18n: {s}\n", .{greeting});
     try writer.flush();
 }
 

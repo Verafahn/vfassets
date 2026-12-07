@@ -2,8 +2,6 @@
 pub const fs = @import("fs.zig");
 /// Typed asset parsers, registries, resources, scopes, and caches.
 pub const AssetManager = @import("AssetManager.zig");
-/// Translation catalogs and locale-aware message lookup.
-pub const i18n = @import("i18n.zig");
 
 test {
     _ = @import("fs/Source.zig");
@@ -17,7 +15,4 @@ test {
     _ = @import("AssetManager/Asset.zig");
     _ = @import("AssetManager/Registry.zig");
     _ = @import("AssetManager.zig");
-    _ = @import("i18n/Catalog.zig");
-    _ = @import("i18n/Locale.zig");
-    _ = @import("i18n/Translator.zig");
 }

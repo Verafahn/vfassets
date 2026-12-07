@@ -237,7 +237,7 @@ pub const OpenError = Error || error{
     AccessDenied,
 } || Io.Cancelable || Io.UnexpectedError;
 
-/// Opens a `.tar.gz` archive relative to the current working directory.
+/// Opens a `.tar.gz` archive from disk.
 ///
 /// # Arguments
 /// - `io`: I/O implementation used to read the archive.
@@ -247,21 +247,7 @@ pub const OpenError = Error || error{
 /// # Return
 /// A source that serves tar entries.
 pub fn open(io: Io, allocator: Allocator, path: []const u8) OpenError!Source {
-    return openFromDir(io, allocator, Io.Dir.cwd(), path);
-}
-
-/// Opens a `.tar.gz` archive relative to `dir`.
-///
-/// # Arguments
-/// - `io`: I/O implementation used to read the archive.
-/// - `allocator`: allocator for the archive and source.
-/// - `dir`: base directory for relative paths.
-/// - `path`: absolute path or path relative to `dir`.
-///
-/// # Return
-/// A source that serves tar entries.
-pub fn openFromDir(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) OpenError!Source {
-    const gzip_bytes = readFileAll(io, allocator, dir, path) catch |err| switch (err) {
+    const gzip_bytes = readFileAll(io, allocator, path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.FileNotFound, error.NotDir, error.IsDir => return error.AssetNotFound,
         error.AccessDenied, error.PermissionDenied => return error.AccessDenied,
@@ -272,11 +258,11 @@ pub fn openFromDir(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) 
     return create(allocator, gzip_bytes);
 }
 
-fn readFileAll(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) ![]u8 {
+fn readFileAll(io: Io, allocator: Allocator, path: []const u8) ![]u8 {
     const file = if (std.fs.path.isAbsolute(path))
         try Io.Dir.openFileAbsolute(io, path, .{})
     else
-        try dir.openFile(io, path, .{});
+        try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
 
     const len = try file.length(io);

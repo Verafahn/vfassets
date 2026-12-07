@@ -19,6 +19,10 @@ const usage =
     \\
 ;
 
+/// Runs the asset packer with command-line arguments from `init`.
+///
+/// # Arguments
+/// - `init`: process arguments, arena allocator, and I/O implementation.
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);

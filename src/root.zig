@@ -1,5 +1,8 @@
+/// Byte stream sources and archive readers.
 pub const fs = @import("fs.zig");
+/// Typed asset parsers, registries, resources, scopes, and caches.
 pub const AssetManager = @import("AssetManager.zig");
+/// Translation catalogs and locale-aware message lookup.
 pub const i18n = @import("i18n.zig");
 
 test {

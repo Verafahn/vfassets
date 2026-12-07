@@ -8,15 +8,37 @@ const std = @import("std");
 
 const log = std.log.scoped(.@"vfassets:parser");
 
+/// Builds the parser interface for asset type `T`.
+///
+/// # Arguments
+/// - `T`: concrete value produced by the parser.
+///
+/// # Return
+/// A struct pairing an opaque context with a parser vtable.
+///
+/// # Note
+/// The context behind `vptr` remains caller-owned. It must outlive the
+/// manager or the loader that refers to it.
 pub fn Asset(comptime T: type) type {
     return struct {
+        /// Opaque parser context.
         vptr: *anyopaque,
+        /// Parser operations.
         vtable: *const VTable,
 
+        /// Operations supplied by an asset parser.
         pub const VTable = struct {
+            /// Converts bytes into `T`.
             from: *const fn (*anyopaque, bytes: []const u8) T,
         };
 
+        /// Parses `bytes` through this asset's vtable.
+        ///
+        /// # Arguments
+        /// - `bytes`: complete asset contents.
+        ///
+        /// # Return
+        /// The parsed value.
         pub inline fn from(self: @This(), bytes: []const u8) T {
             log.debug("parsing asset as {s} ({d} bytes)", .{ @typeName(T), bytes.len });
             return self.vtable.from(self.vptr, bytes);

@@ -13,10 +13,13 @@ const Catalog = @import("Catalog.zig");
 const locale_mod = @import("Locale.zig");
 
 const log = std.log.scoped(.@"vfassets:i18n");
+/// Loads catalogs and resolves locale-aware messages.
 const Translator = @This();
 
+/// Asset type used for translation catalogs.
 pub const CatalogAsset = ?Catalog;
 
+/// Behavior when no catalog supplies a message key.
 pub const Missing = enum {
     /// Emit the requested key.
     key,
@@ -26,31 +29,52 @@ pub const Missing = enum {
     err,
 };
 
+/// Translator configuration.
 pub const Config = struct {
     /// Locale used after the requested locale and its parent tags.
     fallback: ?[]const u8 = null,
+    /// Behavior when a key is missing from every candidate catalog.
     missing: Missing = .key,
 };
 
+/// Errors reported while initializing or loading catalogs.
 pub const LoadError = AssetManager.LoadError || error{InvalidLocale};
+
+/// Errors reported while formatting a message.
 pub const TranslateError = error{
     MissingKey,
     MissingArgument,
     InvalidPlaceholder,
 } || Io.Writer.Error;
+
+/// Errors reported by allocating translation APIs.
 pub const AllocError = Allocator.Error || error{
     MissingKey,
     MissingArgument,
     InvalidPlaceholder,
 };
 
+/// Asset manager used to load catalogs.
 manager: *AssetManager,
+/// Allocator used for locale keys, fallback tags, and translated output.
 allocator: Allocator,
+/// Guards catalog map access.
 mutex: Io.Mutex = .init,
+/// Loaded catalogs keyed by canonical locale tag.
 catalogs: std.StringHashMapUnmanaged(AssetManager.Resource(CatalogAsset)) = .empty,
+/// Canonical fallback locale, if configured.
 fallback: ?[]u8 = null,
+/// Missing-message behavior.
 missing: Missing = .key,
 
+/// Creates a translator and registers the catalog parser with `manager`.
+///
+/// # Arguments
+/// - `manager`: asset manager that owns catalog resources.
+/// - `config`: fallback locale and missing-message policy.
+///
+/// # Return
+/// A translator that must be deinitialized before `manager`.
 pub fn init(manager: *AssetManager, config: Config) LoadError!Translator {
     var fallback: ?[]u8 = null;
     if (config.fallback) |tag| {
@@ -75,6 +99,7 @@ pub fn init(manager: *AssetManager, config: Config) LoadError!Translator {
     return self;
 }
 
+/// Releases every loaded catalog and fallback storage.
 pub fn deinit(self: *Translator) void {
     var it = self.catalogs.iterator();
     while (it.next()) |entry| {
@@ -88,8 +113,13 @@ pub fn deinit(self: *Translator) void {
 
 /// Loads a catalog asset and associates it with `locale`.
 ///
-/// If this is called while an asset scope is active, the translator retains a
-/// scoped catalog handle. Deinitialize the translator before that scope ends.
+/// # Arguments
+/// - `locale`: locale tag served by the catalog.
+/// - `resource`: asset resource name resolved through the manager.
+///
+/// # Note
+/// If an asset scope is active, the translator retains a scoped catalog
+/// handle. Deinitialize the translator before that scope ends.
 pub fn loadCatalog(self: *Translator, locale: []const u8, resource: []const u8) LoadError!void {
     const canonical = locale_mod.canonicalize(self.allocator, locale) catch |err| switch (err) {
         error.InvalidLocale => return error.InvalidLocale,
@@ -116,6 +146,10 @@ pub fn loadCatalog(self: *Translator, locale: []const u8, resource: []const u8) 
     }
 }
 
+/// Releases the catalog associated with `locale`.
+///
+/// # Arguments
+/// - `locale`: locale tag to unload; comparison is case-insensitive.
 pub fn unloadCatalog(self: *Translator, locale: []const u8) void {
     self.mutex.lockUncancelable(self.manager.io);
     defer self.mutex.unlock(self.manager.io);
@@ -134,9 +168,18 @@ pub fn unloadCatalog(self: *Translator, locale: []const u8) void {
 
 /// Writes a translated message into `writer`.
 ///
-/// Placeholders use `{0}`-style indexes, `{name}`-style fields for struct
-/// arguments, or `{}` for the next positional argument. `{{` and `}}` emit
+/// # Arguments
+/// - `writer`: destination writer.
+/// - `locale`: requested locale tag.
+/// - `key`: catalog key.
+/// - `args`: tuple or anonymous struct supplying placeholder values.
+///
+/// # Note
+/// Placeholders use `{0}`, `{name}`, and `{}` syntax. `{{` and `}}` emit
 /// literal braces.
+///
+/// # CompileError
+/// `args` must be a tuple or anonymous struct.
 pub fn translateTo(
     self: *Translator,
     writer: *Io.Writer,
@@ -160,6 +203,20 @@ pub fn translateTo(
 }
 
 /// Allocates a translated message using the manager allocator.
+///
+/// # Arguments
+/// - `locale`: requested locale tag.
+/// - `key`: catalog key.
+/// - `args`: tuple or anonymous struct supplying placeholder values.
+///
+/// # Return
+/// An owned message buffer.
+///
+/// # Note
+/// The caller frees the result with `self.manager.allocator`.
+///
+/// # CompileError
+/// `args` must be a tuple or anonymous struct.
 pub fn translate(
     self: *Translator,
     locale: []const u8,

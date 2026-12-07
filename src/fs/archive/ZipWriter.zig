@@ -17,6 +17,7 @@ const deflate_method: u16 = 8;
 
 const ZipWriter = @This();
 
+/// Errors reported while writing zip archives.
 pub const Error = Allocator.Error || error{
     FileTooBig,
     TooManyFiles,
@@ -32,6 +33,18 @@ const Record = struct {
     local_offset: u32,
 };
 
+/// Writes a complete zip archive into memory.
+///
+/// # Arguments
+/// - `allocator`: allocator for the output and temporary compression buffers.
+/// - `entries`: files to encode; paths must be relative and use `/`.
+///
+/// # Return
+/// An owned zip archive buffer.
+///
+/// # Note
+/// Every entry is deflate-compressed. Zip64, encryption, and data descriptors
+/// are not emitted. Entries are written in caller-provided order.
 pub fn write(allocator: Allocator, entries: []const Entry) Error![]u8 {
     if (entries.len > std.math.maxInt(u16)) return error.TooManyFiles;
 

@@ -19,31 +19,53 @@ const end_record_magic = [_]u8{ 0x50, 0x4b, 0x05, 0x06 };
 const central_header_sig: u32 = 0x02014b50;
 const local_header_sig: u32 = 0x04034b50;
 
+/// Indexed zip archive over bytes owned by the caller.
 const Archive = @This();
 
 allocator: Allocator,
 bytes: []const u8,
 entries: std.StringHashMapUnmanaged(Entry) = .empty,
 
+/// Parse and decode errors reported by the zip reader.
 pub const Error = error{
     ArchiveCorrupt,
     UnsupportedFormat,
 } || Allocator.Error;
 
+/// Compression method for a zip entry.
 pub const Method = enum(u16) {
+    /// Bytes are stored without compression.
     store = 0,
+    /// Bytes are deflate-compressed.
     deflate = 8,
     _,
 };
 
+/// Indexed metadata for one archive entry.
 pub const Entry = struct {
+    /// Compression method recorded in the central directory.
     method: Method,
+    /// CRC-32 of the uncompressed bytes.
     crc32: u32,
+    /// Number of compressed bytes in the archive.
     compressed_size: usize,
+    /// Expected number of uncompressed bytes.
     uncompressed_size: usize,
+    /// Offset of the first compressed byte in the archive buffer.
     data_offset: usize,
 };
 
+/// Parses the zip central directory and validates entry metadata.
+///
+/// # Arguments
+/// - `allocator`: allocator for the entry index and owned entry names.
+/// - `bytes`: complete zip archive; the caller keeps ownership.
+///
+/// # Return
+/// An archive index backed by `bytes`.
+///
+/// # Note
+/// `deinit` must be called before `bytes` is released.
 pub fn init(allocator: Allocator, bytes: []const u8) Error!Archive {
     var self: Archive = .{
         .allocator = allocator,
@@ -170,6 +192,7 @@ pub fn init(allocator: Allocator, bytes: []const u8) Error!Archive {
     return self;
 }
 
+/// Releases the entry index.
 pub fn deinit(self: *Archive) void {
     var it = self.entries.iterator();
     while (it.next()) |entry| self.allocator.free(entry.key_ptr.*);
@@ -177,6 +200,13 @@ pub fn deinit(self: *Archive) void {
     self.* = undefined;
 }
 
+/// Returns whether `path` addresses a file entry.
+///
+/// # Arguments
+/// - `path`: archive-relative path.
+///
+/// # Return
+/// `true` when a matching file entry exists.
 pub fn contains(self: *const Archive, path: []const u8) bool {
     const clean = Source.normalizePath(path);
     const key = normalizeKey(self.allocator, clean) catch return false;
@@ -184,6 +214,17 @@ pub fn contains(self: *const Archive, path: []const u8) bool {
     return self.entries.contains(key);
 }
 
+/// Decodes a zip entry into an owned buffer.
+///
+/// # Arguments
+/// - `allocator`: allocator for the returned bytes.
+/// - `path`: archive-relative path.
+///
+/// # Return
+/// The uncompressed bytes, verified against the recorded size and CRC-32.
+///
+/// # Note
+/// The caller owns and frees the returned buffer.
 pub fn read(self: *const Archive, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
     const clean = Source.normalizePath(path);
     const key = normalizeKey(allocator, clean) catch |err| switch (err) {
@@ -307,10 +348,19 @@ const Zip = struct {
     }
 };
 
+/// Errors reported while creating a zip source.
 pub const CreateError = Error;
 
 /// Creates a source from the entire contents of a zip archive.
 ///
+/// # Arguments
+/// - `allocator`: allocator for the source and entry index.
+/// - `bytes`: complete zip archive.
+///
+/// # Return
+/// A source that serves decompressed entries.
+///
+/// # Note
 /// Takes ownership of `bytes` even when an error is returned.
 pub fn create(allocator: Allocator, bytes: []u8) CreateError!Source {
     errdefer allocator.free(bytes);
@@ -331,14 +381,37 @@ pub fn create(allocator: Allocator, bytes: []u8) CreateError!Source {
     };
 }
 
+/// Errors reported while opening a zip file.
 pub const OpenError = CreateError || error{
     AssetNotFound,
     AccessDenied,
 } || Io.Cancelable || Io.UnexpectedError;
 
-/// Opens a zip archive from disk and creates a source over its entries.
+/// Opens a zip archive relative to the current working directory.
+///
+/// # Arguments
+/// - `io`: I/O implementation used to read the archive.
+/// - `allocator`: allocator for the archive and source.
+/// - `path`: absolute path or path relative to the current directory.
+///
+/// # Return
+/// A source that serves decompressed entries.
 pub fn open(io: Io, allocator: Allocator, path: []const u8) OpenError!Source {
-    const bytes = readFileAll(io, allocator, path) catch |err| switch (err) {
+    return openFromDir(io, allocator, Io.Dir.cwd(), path);
+}
+
+/// Opens a zip archive relative to `dir`.
+///
+/// # Arguments
+/// - `io`: I/O implementation used to read the archive.
+/// - `allocator`: allocator for the archive and source.
+/// - `dir`: base directory for relative paths.
+/// - `path`: absolute path or path relative to `dir`.
+///
+/// # Return
+/// A source that serves decompressed entries.
+pub fn openFromDir(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) OpenError!Source {
+    const bytes = readFileAll(io, allocator, dir, path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.FileNotFound, error.NotDir, error.IsDir => return error.AssetNotFound,
         error.AccessDenied, error.PermissionDenied => return error.AccessDenied,
@@ -348,11 +421,11 @@ pub fn open(io: Io, allocator: Allocator, path: []const u8) OpenError!Source {
     return create(allocator, bytes);
 }
 
-fn readFileAll(io: Io, allocator: Allocator, path: []const u8) ![]u8 {
+fn readFileAll(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) ![]u8 {
     const file = if (std.fs.path.isAbsolute(path))
         try Io.Dir.openFileAbsolute(io, path, .{})
     else
-        try Io.Dir.cwd().openFile(io, path, .{});
+        try dir.openFile(io, path, .{});
     defer file.close(io);
 
     const len = try file.length(io);

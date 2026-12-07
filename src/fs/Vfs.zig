@@ -12,15 +12,26 @@ const Vfs = @This();
 allocator: Allocator,
 mounts: std.ArrayListUnmanaged(Mount) = .empty,
 
+/// A source mounted at a normalized prefix.
 pub const Mount = struct {
+    /// Normalized prefix without leading or trailing separators.
     prefix: []u8,
+    /// Source serving paths below `prefix`.
     source: Source,
 };
 
+/// Creates an empty virtual file system.
+///
+/// # Arguments
+/// - `allocator`: allocator for mounts and resolved data.
 pub fn init(allocator: Allocator) Vfs {
     return .{ .allocator = allocator };
 }
 
+/// Releases every mounted source and the mount list.
+///
+/// # Arguments
+/// - `io`: I/O implementation passed to source deinit.
 pub fn deinit(self: *Vfs, io: Io) void {
     for (self.mounts.items) |mounted| {
         self.allocator.free(mounted.prefix);
@@ -32,9 +43,13 @@ pub fn deinit(self: *Vfs, io: Io) void {
 
 /// Mounts `source` at `prefix`. An empty prefix mounts at the root.
 ///
-/// The VFS takes ownership of `source` on success. Files may not be mounted or
-/// unmounted concurrently with `read`; configure the VFS before handing it to
-/// the asset manager.
+/// # Arguments
+/// - `prefix`: logical prefix; empty means the root.
+/// - `source`: byte source to mount.
+///
+/// # Note
+/// The VFS takes ownership of `source` on success. Configure mounts before
+/// concurrent reads; mounting and unmounting are not synchronized with `read`.
 pub fn mount(self: *Vfs, prefix: []const u8, source: Source) Allocator.Error!void {
     const normalized = try normalizePrefix(self.allocator, prefix);
     errdefer self.allocator.free(normalized);
@@ -45,6 +60,16 @@ pub fn mount(self: *Vfs, prefix: []const u8, source: Source) Allocator.Error!voi
     log.debug("mounted source at prefix '{s}'", .{normalized});
 }
 
+/// Resolves an asset path through the longest matching mount.
+///
+/// # Arguments
+/// - `io`: I/O implementation used by the selected source.
+/// - `allocator`: allocator for the returned buffer.
+/// - `path`: logical path to read.
+///
+/// # Return
+/// An owned buffer that the caller must free with `allocator`.
+///
 pub fn read(self: *Vfs, io: Io, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
     const clean_path = Source.normalizePath(path);
     if (clean_path.len == 0) return error.AssetNotFound;

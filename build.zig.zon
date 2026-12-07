@@ -1,0 +1,13 @@
+.{
+    .name = .vfassets,
+    .version = "0.1.0",
+    .fingerprint = 0x2f68e28c08ff4930,
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "examples",
+        "docs",
+        "README.md",
+    },
+}

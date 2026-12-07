@@ -9,22 +9,32 @@ const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.@"vfassets:registry");
 
+/// Bidirectional-free mapping from logical resource names to source paths.
 const Registry = @This();
 
 allocator: Allocator,
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
+/// One registry mapping.
 pub const Map = struct {
+    /// Logical name used by callers.
     resource: []const u8,
+    /// Path resolved by the byte sources.
     path: []const u8,
 };
 
+/// Errors reported while replacing the database.
 pub const Error = Allocator.Error || error{DuplicateResource};
 
+/// Creates an empty registry.
+///
+/// # Arguments
+/// - `allocator`: allocator for keys and paths.
 pub fn init(allocator: Allocator) Registry {
     return .{ .allocator = allocator };
 }
 
+/// Releases every mapping.
 pub fn deinit(self: *Registry) void {
     var it = self.entries.iterator();
     while (it.next()) |entry| {
@@ -36,6 +46,12 @@ pub fn deinit(self: *Registry) void {
 }
 
 /// Replaces the database atomically with copies of `maps`.
+///
+/// # Arguments
+/// - `maps`: mappings to copy.
+///
+/// # Note
+/// Any previous database remains active when this function returns an error.
 pub fn setDatabase(self: *Registry, maps: []const Map) Error!void {
     var next: Registry = .init(self.allocator);
     errdefer next.deinit();
@@ -58,6 +74,10 @@ pub fn setDatabase(self: *Registry, maps: []const Map) Error!void {
 }
 
 /// Adds or replaces a single mapping.
+///
+/// # Arguments
+/// - `resource`: logical name to register.
+/// - `path`: source path associated with `resource`.
 pub fn register(self: *Registry, resource: []const u8, path: []const u8) Allocator.Error!void {
     const result = try self.entries.getOrPut(self.allocator, resource);
     if (result.found_existing) {
@@ -77,10 +97,17 @@ pub fn register(self: *Registry, resource: []const u8, path: []const u8) Allocat
 }
 
 /// Returns the path for `resource`, or `resource` itself when unmapped.
+///
+/// # Arguments
+/// - `resource`: logical resource name.
+///
+/// # Return
+/// A slice owned by the registry, or the input slice when unmapped.
 pub inline fn resolve(self: *const Registry, resource: []const u8) []const u8 {
     return self.entries.get(resource) orelse resource;
 }
 
+/// Returns the number of registered mappings.
 pub inline fn count(self: *const Registry) usize {
     return self.entries.count();
 }

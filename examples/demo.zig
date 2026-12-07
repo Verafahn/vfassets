@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(allocator);
 
-    var assets_path: []const u8 = "assets";
+    var assets_path: ?[]const u8 = null;
     var locale: []const u8 = "en";
 
     var index: usize = 1;
@@ -57,7 +57,12 @@ pub fn main(init: std.process.Init) !void {
     });
     defer manager.deinit();
 
-    try mountAssets(&manager, io, assets_path);
+    if (assets_path) |path| {
+        try manager.mountAssetPath("", path);
+    } else if (!try mountDefaultAssets(&manager)) {
+        log.err("no assets directory or archive found next to the executable", .{});
+        return error.AssetsNotFound;
+    }
 
     var parser_context = TextParserContext{ .allocator = allocator };
     try manager.registerLoader(Text, .{
@@ -91,15 +96,15 @@ pub fn main(init: std.process.Init) !void {
     try writer.flush();
 }
 
-fn mountAssets(manager: *vfassets.AssetManager, io: Io, path: []const u8) !void {
-    if (std.mem.endsWith(u8, path, ".zip"))
-        return manager.mountZip("", path);
-    if (std.mem.endsWith(u8, path, ".tar.gz") or std.mem.endsWith(u8, path, ".tgz"))
-        return manager.mountTarGz("", path);
-
-    const dir = if (std.fs.path.isAbsolute(path))
-        try Io.Dir.openDirAbsolute(io, path, .{})
-    else
-        try Io.Dir.cwd().openDir(io, path, .{});
-    return manager.mountDirectory("", dir, true);
+fn mountDefaultAssets(manager: *vfassets.AssetManager) !bool {
+    const candidates = [_][]const u8{ "assets.tar.gz", "assets.zip", "assets" };
+    for (candidates) |candidate| {
+        manager.mountAssetPath("", candidate) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir, error.AssetNotFound => continue,
+            else => return err,
+        };
+        log.info("mounted asset container '{s}'", .{candidate});
+        return true;
+    }
+    return false;
 }

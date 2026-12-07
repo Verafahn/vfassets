@@ -8,11 +8,20 @@ const flate = std.compress.flate;
 
 const TarGzWriter = @This();
 
+/// Errors reported while writing tar archives.
 pub const Error = Allocator.Error || error{
     NameTooLong,
     InvalidPath,
 };
 
+/// Writes an uncompressed POSIX tar archive into memory.
+///
+/// # Arguments
+/// - `allocator`: allocator for the output buffer.
+/// - `entries`: files to encode; paths must be relative and use `/`.
+///
+/// # Return
+/// An owned tar archive buffer.
 pub fn tar(allocator: Allocator, entries: []const Entry) Error![]u8 {
     var output = try Io.Writer.Allocating.initCapacity(allocator, 4096);
     errdefer output.deinit();
@@ -33,6 +42,14 @@ pub fn tar(allocator: Allocator, entries: []const Entry) Error![]u8 {
     return output.toOwnedSlice();
 }
 
+/// Compresses bytes as a gzip stream into memory.
+///
+/// # Arguments
+/// - `allocator`: allocator for the output and compression buffers.
+/// - `data`: bytes to compress.
+///
+/// # Return
+/// An owned gzip stream buffer.
 pub fn gzip(allocator: Allocator, data: []const u8) Allocator.Error![]u8 {
     var output = try Io.Writer.Allocating.initCapacity(
         allocator,
@@ -48,6 +65,14 @@ pub fn gzip(allocator: Allocator, data: []const u8) Allocator.Error![]u8 {
     return output.toOwnedSlice();
 }
 
+/// Writes a gzip-compressed tar archive into memory.
+///
+/// # Arguments
+/// - `allocator`: allocator for intermediate tar bytes and the output.
+/// - `entries`: files to encode; paths must be relative and use `/`.
+///
+/// # Return
+/// An owned tar.gz buffer.
 pub fn tarGz(allocator: Allocator, entries: []const Entry) Error![]u8 {
     const tar_bytes = try tar(allocator, entries);
     defer allocator.free(tar_bytes);

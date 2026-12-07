@@ -14,11 +14,13 @@ const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.@"vfassets:i18n:catalog");
 
+/// Parsed key/value translation catalog for one locale.
 const Catalog = @This();
 
 allocator: Allocator,
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
+/// Errors reported while parsing catalog text.
 pub const ParseError = Allocator.Error || error{
     InvalidLine,
     EmptyKey,
@@ -26,10 +28,15 @@ pub const ParseError = Allocator.Error || error{
     UnterminatedString,
 };
 
+/// Creates an empty catalog.
+///
+/// # Arguments
+/// - `allocator`: allocator for parsed keys and values.
 pub fn init(allocator: Allocator) Catalog {
     return .{ .allocator = allocator };
 }
 
+/// Releases all parsed keys and values.
 pub fn deinit(self: *Catalog) void {
     var it = self.entries.iterator();
     while (it.next()) |entry| {
@@ -40,6 +47,17 @@ pub fn deinit(self: *Catalog) void {
     self.* = undefined;
 }
 
+/// Parses line-oriented catalog text.
+///
+/// # Arguments
+/// - `allocator`: allocator for parsed keys and values.
+/// - `source`: complete UTF-8 catalog text.
+///
+/// # Return
+/// A catalog owning copies of every key and value.
+///
+/// # Note
+/// Malformed input returns without leaving a partially initialized catalog.
 pub fn parse(allocator: Allocator, source: []const u8) ParseError!Catalog {
     var self: Catalog = .init(allocator);
     errdefer self.deinit();
@@ -81,10 +99,18 @@ pub fn parse(allocator: Allocator, source: []const u8) ParseError!Catalog {
     return self;
 }
 
+/// Looks up a translated message.
+///
+/// # Arguments
+/// - `key`: catalog key.
+///
+/// # Return
+/// The message slice owned by the catalog, or `null` when absent.
 pub inline fn get(self: *const Catalog, key: []const u8) ?[]const u8 {
     return self.entries.get(key);
 }
 
+/// Returns the number of catalog entries.
 pub inline fn count(self: *const Catalog) usize {
     return self.entries.count();
 }

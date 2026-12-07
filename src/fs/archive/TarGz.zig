@@ -7,16 +7,26 @@ const flate = std.compress.flate;
 
 const log = std.log.scoped(.@"vfassets:fs:tar_gz");
 
+/// Indexed tar.gz archive with owned entry data.
 const Archive = @This();
 
 allocator: Allocator,
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
+/// Parse and decompression errors reported by the tar.gz reader.
 pub const Error = error{
     ArchiveCorrupt,
     UnsupportedFormat,
 } || Allocator.Error;
 
+/// Parses a gzip-compressed tar stream.
+///
+/// # Arguments
+/// - `allocator`: allocator for decompressed data and the entry index.
+/// - `gzip_bytes`: complete gzip stream; ownership remains with the caller.
+///
+/// # Return
+/// An archive index with an owned copy of every regular file.
 pub fn init(allocator: Allocator, gzip_bytes: []const u8) Error!Archive {
     const tar_bytes = gunzip(allocator, gzip_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -84,6 +94,7 @@ pub fn init(allocator: Allocator, gzip_bytes: []const u8) Error!Archive {
     return self;
 }
 
+/// Releases the entry index and all owned entry data.
 pub fn deinit(self: *Archive) void {
     var it = self.entries.iterator();
     while (it.next()) |entry| {
@@ -94,6 +105,13 @@ pub fn deinit(self: *Archive) void {
     self.* = undefined;
 }
 
+/// Returns whether `path` addresses a file entry.
+///
+/// # Arguments
+/// - `path`: archive-relative path.
+///
+/// # Return
+/// `true` when a matching file entry exists.
 pub fn contains(self: *const Archive, path: []const u8) bool {
     const clean = Source.normalizePath(path);
     const key = normalizeKey(self.allocator, clean) catch return false;
@@ -101,6 +119,17 @@ pub fn contains(self: *const Archive, path: []const u8) bool {
     return self.entries.contains(key);
 }
 
+/// Copies a tar entry into an owned buffer.
+///
+/// # Arguments
+/// - `allocator`: allocator for the returned bytes.
+/// - `path`: archive-relative path.
+///
+/// # Return
+/// A copy of the entry data.
+///
+/// # Note
+/// The caller owns and frees the returned buffer.
 pub fn read(self: *const Archive, allocator: Allocator, path: []const u8) Source.ReadError![]u8 {
     const clean = Source.normalizePath(path);
     const key = normalizeKey(allocator, clean) catch |err| switch (err) {
@@ -175,8 +204,14 @@ const TarGz = struct {
     }
 };
 
-/// Creates a source from borrowed gzip-compressed tar bytes. The bytes may be
-/// freed by the caller after this function returns.
+/// Creates a source from borrowed gzip-compressed tar bytes.
+///
+/// # Arguments
+/// - `allocator`: allocator for the source and parsed entries.
+/// - `gzip_bytes`: gzip stream that may be released after this call.
+///
+/// # Return
+/// A source that serves copied tar entries.
 pub fn create(allocator: Allocator, gzip_bytes: []const u8) Error!Source {
     var archive = try Archive.init(allocator, gzip_bytes);
     errdefer archive.deinit();
@@ -194,14 +229,37 @@ pub fn create(allocator: Allocator, gzip_bytes: []const u8) Error!Source {
     };
 }
 
+/// Errors reported while opening a tar.gz file.
 pub const OpenError = Error || error{
     AssetNotFound,
     AccessDenied,
 } || Io.Cancelable || Io.UnexpectedError;
 
-/// Opens a `.tar.gz` archive from disk and creates a source over its entries.
+/// Opens a `.tar.gz` archive relative to the current working directory.
+///
+/// # Arguments
+/// - `io`: I/O implementation used to read the archive.
+/// - `allocator`: allocator for the archive and source.
+/// - `path`: absolute path or path relative to the current directory.
+///
+/// # Return
+/// A source that serves tar entries.
 pub fn open(io: Io, allocator: Allocator, path: []const u8) OpenError!Source {
-    const gzip_bytes = readFileAll(io, allocator, path) catch |err| switch (err) {
+    return openFromDir(io, allocator, Io.Dir.cwd(), path);
+}
+
+/// Opens a `.tar.gz` archive relative to `dir`.
+///
+/// # Arguments
+/// - `io`: I/O implementation used to read the archive.
+/// - `allocator`: allocator for the archive and source.
+/// - `dir`: base directory for relative paths.
+/// - `path`: absolute path or path relative to `dir`.
+///
+/// # Return
+/// A source that serves tar entries.
+pub fn openFromDir(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) OpenError!Source {
+    const gzip_bytes = readFileAll(io, allocator, dir, path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.FileNotFound, error.NotDir, error.IsDir => return error.AssetNotFound,
         error.AccessDenied, error.PermissionDenied => return error.AccessDenied,
@@ -212,11 +270,11 @@ pub fn open(io: Io, allocator: Allocator, path: []const u8) OpenError!Source {
     return create(allocator, gzip_bytes);
 }
 
-fn readFileAll(io: Io, allocator: Allocator, path: []const u8) ![]u8 {
+fn readFileAll(io: Io, allocator: Allocator, dir: Io.Dir, path: []const u8) ![]u8 {
     const file = if (std.fs.path.isAbsolute(path))
         try Io.Dir.openFileAbsolute(io, path, .{})
     else
-        try Io.Dir.cwd().openFile(io, path, .{});
+        try dir.openFile(io, path, .{});
     defer file.close(io);
 
     const len = try file.length(io);

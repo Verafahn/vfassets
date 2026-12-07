@@ -5,9 +5,17 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+/// Errors reported for invalid locale tags.
 pub const Error = error{InvalidLocale};
 
 /// Normalizes a tag to lower case with `-` separators.
+///
+/// # Arguments
+/// - `allocator`: allocator for the returned tag.
+/// - `tag`: locale tag to normalize.
+///
+/// # Return
+/// An owned, canonical tag.
 pub fn canonicalize(allocator: Allocator, tag: []const u8) (Allocator.Error || Error)![]u8 {
     const trimmed = std.mem.trim(u8, tag, " \t\r\n");
     if (trimmed.len == 0) return error.InvalidLocale;
@@ -20,6 +28,13 @@ pub fn canonicalize(allocator: Allocator, tag: []const u8) (Allocator.Error || E
 }
 
 /// Case-insensitive, separator-insensitive locale tag comparison.
+///
+/// # Arguments
+/// - `a`: first locale tag.
+/// - `b`: second locale tag.
+///
+/// # Return
+/// `true` when both tags identify the same locale spelling.
 pub fn eql(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
     for (a, b) |left, right| {
@@ -31,6 +46,12 @@ pub fn eql(a: []const u8, b: []const u8) bool {
 }
 
 /// Returns the parent tag: `zh-Hans-CN` -> `zh-Hans`, `zh` -> null.
+///
+/// # Arguments
+/// - `tag`: locale tag to shorten.
+///
+/// # Return
+/// The parent tag slice, or `null` when no parent exists.
 pub fn parent(tag: []const u8) ?[]const u8 {
     var index = tag.len;
     while (index > 0) {

@@ -11,7 +11,19 @@ const Directory = @This();
 dir: Io.Dir,
 close_dir: bool,
 
-/// Takes ownership of `dir` on success. On failure the caller keeps ownership.
+/// Creates a source backed by an open directory.
+///
+/// # Arguments
+/// - `allocator`: allocator for the source context.
+/// - `dir`: directory handle used for all reads.
+/// - `close_dir`: whether source deinit closes `dir`.
+///
+/// # Return
+/// A source whose lifetime is controlled by `Source.deinit`.
+///
+/// # Note
+/// Ownership of `dir` transfers to the source only when this function
+/// succeeds. On failure the caller remains responsible for closing it.
 pub fn create(allocator: Allocator, dir: Io.Dir, close_dir: bool) Allocator.Error!Source {
     const self = try allocator.create(Directory);
     self.* = .{

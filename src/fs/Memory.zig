@@ -12,17 +12,32 @@ const Memory = @This();
 allocator: Allocator,
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
+/// One embedded file served by a memory source.
 pub const Entry = struct {
+    /// Source-relative path of the entry.
     path: []const u8,
+    /// Bytes returned when `path` is read.
     bytes: []const u8,
 };
 
+/// Errors reported while creating an in-memory source.
 pub const CreateError = Allocator.Error || error{
     InvalidPath,
     DuplicatePath,
 };
 
 /// Creates a source that owns copies of all provided entries.
+///
+/// # Arguments
+/// - `allocator`: allocator used for the source and all copies.
+/// - `entries`: entries to copy into the source.
+///
+/// # Return
+/// A source whose lifetime is controlled by `Source.deinit`.
+///
+/// # Note
+/// The caller's entry buffers are copied and may be released immediately.
+/// Paths must be relative and free of `.` or `..` components.
 pub fn create(allocator: Allocator, entries: []const Entry) CreateError!Source {
     const self = try allocator.create(Memory);
     errdefer allocator.destroy(self);

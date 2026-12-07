@@ -6,7 +6,8 @@
 //!   * `Asset(T)` parsers turn bytes into typed values.
 //!
 //! It adds reference counting, scoped lifetimes, cached preloading, and
-//! configurable failure fallbacks on top.
+//! configurable failure fallbacks on top. Relative asset paths resolve against
+//! the executable directory by default.
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -18,11 +19,15 @@ const Registry = @import("AssetManager/Registry.zig");
 const log = std.log.scoped(.vfassets);
 const AssetManager = @This();
 
+/// Parser interface for asset type `T`.
 pub const Asset = parser.Asset;
+/// Reason a load used a fallback policy.
 pub const Failure = fallback_mod.Failure;
 
+/// Mapping entry accepted by `setDatabase`.
 pub const RegistryMap = Registry.Map;
 
+/// Errors reported by asset loading operations.
 pub const LoadError = error{
     LoaderNotRegistered,
     AssetNotFound,
@@ -34,33 +39,99 @@ pub const LoadError = error{
     ScopeClosed,
 } || Allocator.Error || Io.Cancelable || Io.UnexpectedError;
 
+/// Errors reported while configuring a fallback.
 pub const FallbackError = Allocator.Error || error{LoaderNotRegistered};
 
-pub const Config = struct {
-    allocator: Allocator,
-    io: Io,
+/// Selects the directory used to resolve relative asset paths.
+pub const Root = enum {
+    /// Resolve paths relative to the directory containing the executable.
+    executable_dir,
+    /// Resolve paths relative to the process current working directory.
+    cwd,
 };
 
+/// Asset manager configuration.
+pub const Config = struct {
+    /// Allocator for entries, scopes, registries, and returned data.
+    allocator: Allocator,
+    /// I/O implementation used by all byte sources.
+    io: Io,
+    /// Root used to resolve relative asset paths.
+    root: Root = .executable_dir,
+};
+
+/// Allocator for manager-owned state.
 allocator: Allocator,
+/// I/O implementation used by all byte sources.
 io: Io,
+/// Directory used to resolve relative asset paths.
+base_dir: Io.Dir,
+/// Whether deinit should close `base_dir`.
+owns_base_dir: bool = false,
+/// Owned executable directory path, when `.executable_dir` is active.
+base_path: ?[]u8 = null,
+/// Mounted byte sources.
 vfs: fs.Vfs,
+/// Logical name to source path registry.
 registry: Registry,
+/// Registered parsers keyed by type name.
 loaders: std.StringHashMapUnmanaged(LoaderSlot) = .empty,
+/// Loaded and cached resources.
 entries: EntryMap = .empty,
+/// Open asset scopes.
 scopes: std.AutoHashMapUnmanaged(u64, ScopeRecord) = .empty,
+/// Next scope identifier.
 next_scope_id: u64 = 1,
+/// Currently active scope, if any.
 current_scope: ?u64 = null,
+/// Guards all mutable manager state.
 mutex: Io.Mutex = .init,
 
+/// Creates a manager and resolves its asset root.
+///
+/// # Arguments
+/// - `config`: allocator, I/O implementation, and root selection.
+///
+/// # Return
+/// An empty manager with no mounted sources or loaders.
+///
+/// # Note
+/// If the executable directory cannot be resolved, the manager logs a warning
+/// and uses the current working directory.
 pub fn init(config: Config) AssetManager {
-    return .{
+    var self: AssetManager = .{
         .allocator = config.allocator,
         .io = config.io,
+        .base_dir = Io.Dir.cwd(),
         .vfs = fs.Vfs.init(config.allocator),
         .registry = Registry.init(config.allocator),
     };
+
+    switch (config.root) {
+        .cwd => log.debug("asset root: current working directory", .{}),
+        .executable_dir => {
+            const path = std.process.executableDirPathAlloc(config.io, config.allocator) catch |err| {
+                log.warn("unable to locate executable directory: {s}; using cwd", .{@errorName(err)});
+                return self;
+            };
+            const dir = Io.Dir.openDirAbsolute(config.io, path, .{}) catch |err| {
+                log.warn("unable to open executable directory '{s}': {s}; using cwd", .{
+                    path,
+                    @errorName(err),
+                });
+                config.allocator.free(path);
+                return self;
+            };
+            self.base_dir = dir;
+            self.owns_base_dir = true;
+            self.base_path = path;
+            log.info("asset root: executable directory '{s}'", .{path});
+        },
+    }
+    return self;
 }
 
+/// Releases all resources, loaders, scopes, mounts, and the asset root.
 pub fn deinit(self: *AssetManager) void {
     var entry_it = self.entries.valueIterator();
     while (entry_it.next()) |entry| self.destroyEntryContents(entry.*);
@@ -80,14 +151,66 @@ pub fn deinit(self: *AssetManager) void {
 
     self.registry.deinit();
     self.vfs.deinit(self.io);
+    if (self.owns_base_dir) self.base_dir.close(self.io);
+    if (self.base_path) |path| self.allocator.free(path);
     self.* = undefined;
 }
 
-/// Mounts a raw byte source at a VFS prefix. The manager takes ownership.
+/// Opens a directory relative to the manager's configured asset root.
+///
+/// # Arguments
+/// - `path`: absolute path or path relative to the asset root.
+///
+/// # Return
+/// An open directory handle owned by the caller.
+pub fn openAssetDir(self: *AssetManager, path: []const u8) !Io.Dir {
+    if (std.fs.path.isAbsolute(path)) return Io.Dir.openDirAbsolute(self.io, path, .{});
+    return self.base_dir.openDir(self.io, path, .{});
+}
+
+/// Mounts a directory resolved against the manager's configured asset root.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `path`: absolute path or path relative to the asset root.
+///
+/// # Note
+/// The manager takes ownership of the opened directory.
+pub fn mountAssetDirectory(self: *AssetManager, prefix: []const u8, path: []const u8) !void {
+    const dir = try self.openAssetDir(path);
+    errdefer dir.close(self.io);
+    try self.mountDirectory(prefix, dir, true);
+}
+
+/// Mounts a zip or tar.gz archive, or a directory, based on the path suffix.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `path`: absolute path or path relative to the asset root.
+pub fn mountAssetPath(self: *AssetManager, prefix: []const u8, path: []const u8) !void {
+    if (std.mem.endsWith(u8, path, ".zip")) return self.mountZip(prefix, path);
+    if (std.mem.endsWith(u8, path, ".tar.gz") or std.mem.endsWith(u8, path, ".tgz"))
+        return self.mountTarGz(prefix, path);
+    return self.mountAssetDirectory(prefix, path);
+}
+
+/// Mounts a raw byte source at a VFS prefix.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `source`: byte source to mount.
+///
+/// # Note
+/// The manager takes ownership of `source` on success.
 pub fn mount(self: *AssetManager, prefix: []const u8, source: fs.Source) Allocator.Error!void {
     try self.vfs.mount(prefix, source);
 }
 
+/// Mounts an in-memory source copied from `entries`.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `entries`: embedded files served by the source.
 pub fn mountMemory(
     self: *AssetManager,
     prefix: []const u8,
@@ -98,6 +221,15 @@ pub fn mountMemory(
     try self.vfs.mount(prefix, source);
 }
 
+/// Mounts an already-open directory handle.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `dir`: directory handle used for reads.
+/// - `close_dir`: whether manager deinit closes `dir`.
+///
+/// # Note
+/// Ownership of `dir` transfers only when this function succeeds.
 pub fn mountDirectory(
     self: *AssetManager,
     prefix: []const u8,
@@ -109,20 +241,35 @@ pub fn mountDirectory(
     try self.vfs.mount(prefix, source);
 }
 
+/// Mounts a zip archive resolved against the asset root.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `path`: absolute path or path relative to the asset root.
 pub fn mountZip(self: *AssetManager, prefix: []const u8, path: []const u8) !void {
-    const source = try fs.zip.open(self.io, self.allocator, path);
+    const source = try fs.zip.openFromDir(self.io, self.allocator, self.base_dir, path);
     errdefer source.deinit(self.io, self.allocator);
     try self.vfs.mount(prefix, source);
 }
 
+/// Mounts a tar.gz archive resolved against the asset root.
+///
+/// # Arguments
+/// - `prefix`: VFS prefix; empty means the root.
+/// - `path`: absolute path or path relative to the asset root.
 pub fn mountTarGz(self: *AssetManager, prefix: []const u8, path: []const u8) !void {
-    const source = try fs.tar_gz.open(self.io, self.allocator, path);
+    const source = try fs.tar_gz.openFromDir(self.io, self.allocator, self.base_dir, path);
     errdefer source.deinit(self.io, self.allocator);
     try self.vfs.mount(prefix, source);
 }
 
 /// Registers or replaces the parser for `T`.
 ///
+/// # Arguments
+/// - `T`: asset type produced by `loader`.
+/// - `loader`: parser context and vtable.
+///
+/// # Note
 /// The manager copies the `vptr`/`vtable` pair. The object behind `vptr` must
 /// outlive the manager or the next replacement of this loader.
 pub fn registerLoader(self: *AssetManager, comptime T: type, loader: Asset(T)) Allocator.Error!void {
@@ -153,6 +300,12 @@ pub fn registerLoader(self: *AssetManager, comptime T: type, loader: Asset(T)) A
 }
 
 /// Registers a fallback policy for a type that already has a loader.
+///
+/// # Arguments
+/// - `T`: asset type protected by the fallback.
+/// - `fallback`: shared value, factory, or `none`.
+///
+/// # Note
 /// A `value` fallback points at caller-owned memory and must outlive every
 /// failed load that uses it. A `factory` fallback is invoked per failure and
 /// the returned value is owned by the manager.
@@ -185,6 +338,13 @@ pub fn setFallback(self: *AssetManager, comptime T: type, fallback: fallback_mod
     log.debug("configured fallback for {s}", .{@typeName(T)});
 }
 
+/// Replaces the logical-name registry.
+///
+/// # Arguments
+/// - `maps`: logical resource names and their source paths.
+///
+/// # Note
+/// The previous database remains active when this function returns an error.
 pub fn setDatabase(self: *AssetManager, maps: []const Registry.Map) Registry.Error!void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
@@ -193,9 +353,16 @@ pub fn setDatabase(self: *AssetManager, maps: []const Registry.Map) Registry.Err
 
 /// Loads an asset and returns a reference-counted handle.
 ///
+/// # Arguments
+/// - `T`: registered asset type.
+/// - `resource`: logical name resolved through the registry.
+///
+/// # Return
+/// A handle that the caller releases with `release`.
+///
+/// # Note
 /// Resources loaded while a scope is active are released automatically when
-/// that scope ends. Do not call `release` on a scoped resource after its scope
-/// has ended.
+/// that scope ends. Do not use a scoped handle after its scope ends.
 pub fn load(self: *AssetManager, comptime T: type, resource: []const u8) LoadError!Resource(T) {
     self.mutex.lock(self.io) catch |err| return err;
     defer self.mutex.unlock(self.io);
@@ -239,8 +406,14 @@ fn loadWithScope(
     return self.loadLocked(T, resource, scope_id);
 }
 
-/// Loads without creating a user handle; the value stays cached at zero
-/// references until `purge` or manager deinit.
+/// Loads without creating a user handle and caches the value.
+///
+/// # Arguments
+/// - `T`: registered asset type.
+/// - `resource`: logical name resolved through the registry.
+///
+/// # Note
+/// The entry stays cached at zero references until `purge` or manager deinit.
 pub fn preload(self: *AssetManager, comptime T: type, resource: []const u8) LoadError!void {
     self.mutex.lock(self.io) catch |err| return err;
     defer self.mutex.unlock(self.io);
@@ -258,11 +431,23 @@ pub fn preload(self: *AssetManager, comptime T: type, resource: []const u8) Load
     log.debug("preloaded '{s}' into the cache", .{resource});
 }
 
+/// Preloads each resource in `resources`.
+///
+/// # Arguments
+/// - `T`: registered asset type.
+/// - `resources`: logical names to cache.
 pub fn preloadMany(self: *AssetManager, comptime T: type, resources: []const []const u8) LoadError!void {
     for (resources) |resource| try self.preload(T, resource);
 }
 
 /// Removes a cached entry that has no outstanding references.
+///
+/// # Arguments
+/// - `T`: asset type of the cached entry.
+/// - `resource`: logical name to remove.
+///
+/// # Note
+/// Returns `error.AssetInUse` when a handle still references the entry.
 pub fn purge(self: *AssetManager, comptime T: type, resource: []const u8) LoadError!void {
     self.mutex.lock(self.io) catch |err| return err;
     defer self.mutex.unlock(self.io);
@@ -274,9 +459,18 @@ pub fn purge(self: *AssetManager, comptime T: type, resource: []const u8) LoadEr
     log.debug("purged cached asset '{s}'", .{resource});
 }
 
-/// Starts an asynchronous load. `resource` must stay alive until the returned
-/// future is awaited or canceled. The current scope is captured at call time;
-/// if that scope ends before the task runs, awaiting yields `error.ScopeClosed`.
+/// Starts an asynchronous load.
+///
+/// # Arguments
+/// - `T`: registered asset type.
+/// - `resource`: logical name; must stay alive until the future completes.
+///
+/// # Return
+/// A future resolving to a resource handle.
+///
+/// # Note
+/// The current scope is captured at call time. If that scope ends before the
+/// task runs, awaiting yields `error.ScopeClosed`.
 pub fn loadAsync(
     self: *AssetManager,
     comptime T: type,
@@ -292,8 +486,14 @@ pub fn loadAsync(
     }});
 }
 
-/// Starts an asynchronous preload. `resource` must stay alive until the
-/// returned future is awaited or canceled.
+/// Starts an asynchronous preload.
+///
+/// # Arguments
+/// - `T`: registered asset type.
+/// - `resource`: logical name; must stay alive until the future completes.
+///
+/// # Return
+/// A future that caches the loaded entry.
 pub fn preloadAsync(
     self: *AssetManager,
     comptime T: type,
@@ -306,12 +506,19 @@ pub fn preloadAsync(
     }});
 }
 
+/// Identifies an asset scope.
 pub const Scope = struct {
+    /// Unique scope identifier.
     id: u64,
 };
 
-/// Starts a nested scope. `load` calls made while it is active are owned by the
-/// scope and released by `endScope`.
+/// Starts a nested scope and makes it current.
+///
+/// # Return
+/// A scope identifier for `endScope`.
+///
+/// # Note
+/// Resources loaded while this scope is current are owned by the scope.
 pub fn beginScope(self: *AssetManager) Allocator.Error!Scope {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
@@ -334,8 +541,13 @@ pub fn beginScope(self: *AssetManager) Allocator.Error!Scope {
     return .{ .id = id };
 }
 
-/// Ends a scope, all of its child scopes, and releases every still-active
-/// acquisition made within them.
+/// Ends a scope, its child scopes, and all still-active acquisitions.
+///
+/// # Arguments
+/// - `scope`: scope returned by `beginScope`.
+///
+/// # Note
+/// Scoped resource handles become invalid after this call.
 pub fn endScope(self: *AssetManager, scope: Scope) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
@@ -348,18 +560,30 @@ pub fn endScope(self: *AssetManager, scope: Scope) void {
     log.info("left asset scope {d}", .{scope.id});
 }
 
+/// Returns the number of loaded or cached entries.
 pub inline fn entryCount(self: *AssetManager) usize {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     return self.entries.count();
 }
 
+/// Returns whether a parser is registered for `T`.
+///
+/// # Arguments
+/// - `T`: asset type to query.
 pub inline fn hasLoader(self: *AssetManager, comptime T: type) bool {
     return self.loaders.contains(@typeName(T));
 }
 
 /// A reference-counted asset handle.
 ///
+/// # Arguments
+/// - `T`: asset type stored by the handle.
+///
+/// # Return
+/// A handle exposing immutable access and release.
+///
+/// # Note
 /// A handle is not copy-safe: call `release` exactly once per successful
 /// `load`. Handles acquired in a scope must not be used after that scope
 /// ends.
@@ -368,14 +592,24 @@ pub fn Resource(comptime T: type) type {
         manager: *AssetManager,
         acquisition: *Acquisition,
 
+        /// Returns the managed asset value.
+        ///
+        /// # Return
+        /// A pointer valid until the last handle is released or its scope ends.
         pub inline fn get(self: @This()) *const T {
             return @ptrCast(@alignCast(self.acquisition.entry.data));
         }
 
+        /// Returns whether this value came from a fallback policy.
         pub inline fn isFallback(self: @This()) bool {
             return self.acquisition.entry.fallback;
         }
 
+        /// Releases this handle's reference.
+        ///
+        /// # Note
+        /// Call exactly once per successful `load`. Scoped handles are
+        /// released by their scope instead.
         pub inline fn release(self: @This()) void {
             self.manager.releaseAcquisition(self.acquisition);
         }
@@ -410,6 +644,7 @@ const EntryKey = struct {
 };
 
 const EntryContext = struct {
+    /// Hash function for entry map keys.
     pub fn hash(_: EntryContext, key: EntryKey) u64 {
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(key.type_name);
@@ -418,6 +653,7 @@ const EntryContext = struct {
         return hasher.final();
     }
 
+    /// Equality function for entry map keys.
     pub fn eql(_: EntryContext, a: EntryKey, b: EntryKey) bool {
         return std.mem.eql(u8, a.type_name, b.type_name) and
             std.mem.eql(u8, a.resource, b.resource);

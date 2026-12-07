@@ -1,15 +1,30 @@
 //! Build-script helper for packaging an asset directory.
 const std = @import("std");
+/// Archive or directory format produced by the packer.
 pub const Format = @import("Format.zig").Format;
 
+/// Packaging configuration.
 pub const Config = struct {
+    /// Output format.
     ofmt: Format,
     /// Base name for the packaged output. Defaults to the executable name.
     name: ?[]const u8 = null,
 };
 
-/// Adds a run step that packs `lazy_path` and installs the result into the
-/// build's `bin` directory next to the executable.
+/// Adds a run step that packs `lazy_path` and installs the result next to the
+/// executable in the build's `bin` directory.
+///
+/// # Arguments
+/// - `b`: build graph.
+/// - `exe`: executable whose name seeds the default output name.
+/// - `lazy_path`: source asset directory to package.
+/// - `cfg`: output format and optional base name.
+///
+/// # Return
+/// The packer run step, suitable as a custom-step dependency.
+///
+/// # Note
+/// The output is registered with the default install step automatically.
 pub fn package(
     b: *std.Build,
     exe: *std.Build.Step.Compile,

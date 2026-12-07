@@ -9,6 +9,8 @@ test {
     _ = @import("fs/Vfs.zig");
     _ = @import("fs/archive/Zip.zig");
     _ = @import("fs/archive/TarGz.zig");
+    _ = @import("fs/archive/ZipWriter.zig");
+    _ = @import("fs/archive/TarGzWriter.zig");
     _ = @import("AssetManager/Asset.zig");
     _ = @import("AssetManager/Registry.zig");
     _ = @import("AssetManager.zig");

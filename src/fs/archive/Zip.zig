@@ -105,6 +105,14 @@ pub fn init(allocator: Allocator, bytes: []const u8) Error!Archive {
         if (pos + record_len > bytes.len) return error.ArchiveCorrupt;
         const raw_name = bytes[pos + 46 ..][0..name_len];
 
+        // Directory entries are common in archives produced by generic zip
+        // tools. They carry no bytes and are not addressable assets.
+        if (raw_name.len == 0) return error.ArchiveCorrupt;
+        if (raw_name[raw_name.len - 1] == '/' or raw_name[raw_name.len - 1] == '\\') {
+            pos += record_len;
+            continue;
+        }
+
         if (compressed_size == std.math.maxInt(u32) or
             uncompressed_size == std.math.maxInt(u32) or
             local_offset == std.math.maxInt(u32))

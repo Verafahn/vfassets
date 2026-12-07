@@ -92,6 +92,9 @@ try manager.setFallback(Texture, .{
 });
 ```
 
+Fallback callbacks run while the manager lock is held; do not re-enter the
+manager from a fallback factory.
+
 ### Scopes
 
 Resources loaded while a scope is active are released when the scope ends.

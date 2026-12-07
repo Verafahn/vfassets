@@ -87,6 +87,9 @@ pub fn deinit(self: *Translator) void {
 }
 
 /// Loads a catalog asset and associates it with `locale`.
+///
+/// If this is called while an asset scope is active, the translator retains a
+/// scoped catalog handle. Deinitialize the translator before that scope ends.
 pub fn loadCatalog(self: *Translator, locale: []const u8, resource: []const u8) LoadError!void {
     const canonical = locale_mod.canonicalize(self.allocator, locale) catch |err| switch (err) {
         error.InvalidLocale => return error.InvalidLocale,

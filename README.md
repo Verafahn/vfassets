@@ -36,8 +36,8 @@ fn loadMessage(gpa: std.mem.Allocator, io: std.Io) !void {
     var manager = vfassets.AssetManager.init(.{ .allocator = gpa, .io = io });
     defer manager.deinit();
 
-    // Relative paths resolve next to the executable by default.
-    try manager.mountAssetDirectory("", "assets");
+    // Relative names resolve next to the executable, then in app data.
+    try manager.mountAssets("", "assets", .directory);
     try manager.setDatabase(&.{
         .{ .resource = "demo.message", .path = "texts/hello.txt" },
     });
@@ -54,9 +54,9 @@ fn loadMessage(gpa: std.mem.Allocator, io: std.Io) !void {
 
 ## Usage
 
-- **Assets**: mount a directory, zip, or tar.gz; map logical names through the
-  registry; register `Asset(T)` parsers; release `Resource(T)` handles or let a
-  scope release them.
+- **Assets**: mount a directory, zip, or tar.gz by explicit container type;
+  map logical names through the registry; register `Asset(T)` parsers; release
+  `Resource(T)` handles or let a scope release them.
 - **Localization**: load catalogs as assets and translate with locale fallback.
 - **Packaging**: call `Assets.package` from `build.zig` to install a packaged
   asset directory next to the executable.

@@ -31,7 +31,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(allocator);
 
-    var assets_path: ?[]const u8 = null;
+    var assets_name: ?[]const u8 = null;
+    var assets_container: ?vfassets.AssetManager.Container = null;
     var locale: []const u8 = "en";
 
     var index: usize = 1;
@@ -40,7 +41,14 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, arg, "--assets")) {
             index += 1;
             if (index >= args.len) return error.InvalidArguments;
-            assets_path = args[index];
+            assets_name = args[index];
+        } else if (std.mem.eql(u8, arg, "--assets-type")) {
+            index += 1;
+            if (index >= args.len) return error.InvalidArguments;
+            assets_container = vfassets.AssetManager.Container.parse(args[index]) orelse {
+                log.err("unknown asset container '{s}'", .{args[index]});
+                return error.InvalidArguments;
+            };
         } else if (std.mem.eql(u8, arg, "--locale")) {
             index += 1;
             if (index >= args.len) return error.InvalidArguments;
@@ -57,10 +65,12 @@ pub fn main(init: std.process.Init) !void {
     });
     defer manager.deinit();
 
-    if (assets_path) |path| {
-        try manager.mountAssetPath("", path);
+    if (assets_name != null or assets_container != null) {
+        const name = assets_name orelse return error.InvalidArguments;
+        const container = assets_container orelse return error.InvalidArguments;
+        try manager.mountAssets("", name, container);
     } else if (!try mountDefaultAssets(&manager)) {
-        log.err("no assets directory or archive found next to the executable", .{});
+        log.err("no assets directory or archive found in the executable or app data roots", .{});
         return error.AssetsNotFound;
     }
 
@@ -97,13 +107,22 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn mountDefaultAssets(manager: *vfassets.AssetManager) !bool {
-    const candidates = [_][]const u8{ "assets.tar.gz", "assets.zip", "assets" };
+    const Candidate = struct {
+        name: []const u8,
+        container: vfassets.AssetManager.Container,
+    };
+    const candidates = [_]Candidate{
+        .{ .name = "assets.tar.gz", .container = .tar_gz },
+        .{ .name = "assets.zip", .container = .zip },
+        .{ .name = "assets", .container = .directory },
+    };
+
     for (candidates) |candidate| {
-        manager.mountAssetPath("", candidate) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir, error.AssetNotFound => continue,
+        manager.mountAssets("", candidate.name, candidate.container) catch |err| switch (err) {
+            error.AssetNotFound => continue,
             else => return err,
         };
-        log.info("mounted asset container '{s}'", .{candidate});
+        log.info("mounted asset container '{s}'", .{candidate.name});
         return true;
     }
     return false;

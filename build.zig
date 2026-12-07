@@ -34,12 +34,14 @@ pub fn build(b: *std.Build) !void {
         });
         b.installArtifact(demo);
 
-        const run_demo = b.addRunArtifact(demo);
-        run_demo.addArg("--assets");
-        run_demo.addDirectoryArg2(b.path("examples/assets"), .{ .make_absolute = true });
+        const installed_demo: std.Build.LazyPath = .{ .relative = .{
+            .base = .install_bin,
+            .sub_path = demo.out_filename,
+        } };
+        const run_demo = b.addRunFile(installed_demo);
+        run_demo.step.dependOn(b.getInstallStep());
         const run_demo_step = b.step("run", "Run the asset manager demo");
         run_demo_step.dependOn(&run_demo.step);
-        run_demo.step.dependOn(b.getInstallStep());
 
         const format_name = b.option(
             []const u8,

@@ -9,6 +9,7 @@
 //! configurable failure fallbacks on top. Relative asset paths resolve against
 //! the executable directory by default.
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const fs = @import("fs.zig");
@@ -50,14 +51,40 @@ pub const Root = enum {
     cwd,
 };
 
+/// External container type of a named asset.
+pub const Container = enum {
+    /// A directory tree.
+    directory,
+    /// A zip archive.
+    zip,
+    /// A gzip-compressed tar archive.
+    tar_gz,
+
+    /// Parses a container name.
+    ///
+    /// # Arguments
+    /// - `name`: `directory`/`dir`, `zip`, or `tar_gz`/`tar.gz`.
+    ///
+    /// # Return
+    /// The matching container, or `null` for an unknown name.
+    pub fn parse(name: []const u8) ?Container {
+        if (std.mem.eql(u8, name, "dir")) return .directory;
+        if (std.mem.eql(u8, name, "tar.gz")) return .tar_gz;
+        return std.meta.stringToEnum(Container, name);
+    }
+};
+
 /// Asset manager configuration.
 pub const Config = struct {
     /// Allocator for entries, scopes, registries, and returned data.
     allocator: Allocator,
     /// I/O implementation used by all byte sources.
     io: Io,
-    /// Root used to resolve relative asset paths.
+    /// Root used to resolve explicit relative paths.
     root: Root = .executable_dir,
+    /// Overrides the system application data directory used as the second
+    /// search root for `mountAssets`. `null` selects the system default.
+    app_data: ?[]const u8 = null,
 };
 
 /// Allocator for manager-owned state.
@@ -70,6 +97,12 @@ base_dir: Io.Dir,
 owns_base_dir: bool = false,
 /// Owned executable directory path, when `.executable_dir` is active.
 base_path: ?[]u8 = null,
+/// System application data directory used as a secondary asset search root.
+app_data_dir: ?Io.Dir = null,
+/// Whether deinit should close `app_data_dir`.
+owns_app_data_dir: bool = false,
+/// Owned application data path, when resolved.
+app_data_path: ?[]u8 = null,
 /// Mounted byte sources.
 vfs: fs.Vfs,
 /// Logical name to source path registry.
@@ -112,6 +145,7 @@ pub fn init(config: Config) AssetManager {
         .executable_dir => {
             const path = std.process.executableDirPathAlloc(config.io, config.allocator) catch |err| {
                 log.warn("unable to locate executable directory: {s}; using cwd", .{@errorName(err)});
+                self.resolveAppData(config);
                 return self;
             };
             const dir = Io.Dir.openDirAbsolute(config.io, path, .{}) catch |err| {
@@ -120,6 +154,7 @@ pub fn init(config: Config) AssetManager {
                     @errorName(err),
                 });
                 config.allocator.free(path);
+                self.resolveAppData(config);
                 return self;
             };
             self.base_dir = dir;
@@ -128,7 +163,60 @@ pub fn init(config: Config) AssetManager {
             log.info("asset root: executable directory '{s}'", .{path});
         },
     }
+    self.resolveAppData(config);
     return self;
+}
+
+fn resolveAppData(self: *AssetManager, config: Config) void {
+    const path = blk: {
+        if (config.app_data) |override| {
+            break :blk self.allocator.dupe(u8, override) catch |err| {
+                log.warn("unable to copy app data path: {s}", .{@errorName(err)});
+                return;
+            };
+        }
+        break :blk resolveSystemDataPath(self.allocator) orelse return;
+    };
+
+    const dir = Io.Dir.openDirAbsolute(self.io, path, .{}) catch |err| {
+        log.debug("unable to open app data directory '{s}': {s}", .{ path, @errorName(err) });
+        self.allocator.free(path);
+        return;
+    };
+    self.app_data_dir = dir;
+    self.owns_app_data_dir = true;
+    self.app_data_path = path;
+    log.debug("asset fallback root: app data directory '{s}'", .{path});
+}
+
+fn resolveSystemDataPath(allocator: Allocator) ?[]u8 {
+    if (getEnvironmentAlloc(allocator, "APPDATA")) |path| return path;
+
+    return switch (builtin.os.tag) {
+        .windows => null,
+        .macos => joinHomeDirectory(allocator, "Library/Application Support"),
+        else => blk: {
+            if (getEnvironmentAlloc(allocator, "XDG_DATA_HOME")) |path| break :blk path;
+            break :blk joinHomeDirectory(allocator, ".local/share");
+        },
+    };
+}
+
+fn getEnvironmentAlloc(allocator: Allocator, key: []const u8) ?[]u8 {
+    const environ: std.process.Environ = .{ .block = .global };
+    return environ.getAlloc(allocator, key) catch |err| switch (err) {
+        error.OutOfMemory => {
+            log.warn("unable to read environment variable '{s}': {s}", .{ key, @errorName(err) });
+            return null;
+        },
+        else => null,
+    };
+}
+
+fn joinHomeDirectory(allocator: Allocator, sub_path: []const u8) ?[]u8 {
+    const home = getEnvironmentAlloc(allocator, "HOME") orelse return null;
+    defer allocator.free(home);
+    return std.fs.path.join(allocator, &.{ home, sub_path }) catch null;
 }
 
 /// Releases all resources, loaders, scopes, mounts, and the asset root.
@@ -153,6 +241,8 @@ pub fn deinit(self: *AssetManager) void {
     self.vfs.deinit(self.io);
     if (self.owns_base_dir) self.base_dir.close(self.io);
     if (self.base_path) |path| self.allocator.free(path);
+    if (self.owns_app_data_dir) self.app_data_dir.?.close(self.io);
+    if (self.app_data_path) |path| self.allocator.free(path);
     self.* = undefined;
 }
 
@@ -182,16 +272,85 @@ pub fn mountAssetDirectory(self: *AssetManager, prefix: []const u8, path: []cons
     try self.mountDirectory(prefix, dir, true);
 }
 
-/// Mounts a zip or tar.gz archive, or a directory, based on the path suffix.
+/// Mounts an external asset container by name.
+///
+/// Search order:
+/// 1. The configured primary root (the executable directory by default).
+/// 2. The system application data directory (`APPDATA` on Windows).
 ///
 /// # Arguments
 /// - `prefix`: VFS prefix; empty means the root.
-/// - `path`: absolute path or path relative to the asset root.
-pub fn mountAssetPath(self: *AssetManager, prefix: []const u8, path: []const u8) !void {
-    if (std.mem.endsWith(u8, path, ".zip")) return self.mountZip(prefix, path);
-    if (std.mem.endsWith(u8, path, ".tar.gz") or std.mem.endsWith(u8, path, ".tgz"))
-        return self.mountTarGz(prefix, path);
-    return self.mountAssetDirectory(prefix, path);
+/// - `name`: plain file or directory name; explicit paths are rejected.
+/// - `container`: explicit container type; suffixes are not interpreted.
+///
+/// # Return
+/// Nothing; the mounted source is owned by the manager.
+///
+/// # Note
+/// Use the explicit `mountZip`, `mountTarGz`, or `mountAssetDirectory` APIs
+/// when a path is intentional.
+pub fn mountAssets(
+    self: *AssetManager,
+    prefix: []const u8,
+    name: []const u8,
+    container: Container,
+) !void {
+    try validateAssetName(name);
+
+    if (try self.mountAssetsInDir(self.base_dir, prefix, name, container)) return;
+    if (self.app_data_dir) |dir| {
+        if (try self.mountAssetsInDir(dir, prefix, name, container)) return;
+    }
+
+    log.warn("asset container '{s}' not found in the executable or app data roots", .{name});
+    return error.AssetNotFound;
+}
+
+fn mountAssetsInDir(
+    self: *AssetManager,
+    base: Io.Dir,
+    prefix: []const u8,
+    name: []const u8,
+    container: Container,
+) !bool {
+    switch (container) {
+        .directory => {
+            const dir = base.openDir(self.io, name, .{}) catch |err| switch (err) {
+                error.FileNotFound, error.NotDir => return false,
+                else => return err,
+            };
+            errdefer dir.close(self.io);
+            try self.mountDirectory(prefix, dir, true);
+        },
+        .zip => {
+            const source = fs.zip.openFromDir(self.io, self.allocator, base, name) catch |err| switch (err) {
+                error.AssetNotFound => return false,
+                else => return err,
+            };
+            errdefer source.deinit(self.io, self.allocator);
+            try self.vfs.mount(prefix, source);
+        },
+        .tar_gz => {
+            const source = fs.tar_gz.openFromDir(self.io, self.allocator, base, name) catch |err| switch (err) {
+                error.AssetNotFound => return false,
+                else => return err,
+            };
+            errdefer source.deinit(self.io, self.allocator);
+            try self.vfs.mount(prefix, source);
+        },
+    }
+    log.info("mounted {s} asset '{s}'", .{ @tagName(container), name });
+    return true;
+}
+
+fn validateAssetName(name: []const u8) error{ExplicitPathNotAllowed}!void {
+    if (name.len == 0) return error.ExplicitPathNotAllowed;
+    if (std.fs.path.isAbsolute(name)) return error.ExplicitPathNotAllowed;
+    if (std.mem.findAny(u8, name, "/\\") != null) return error.ExplicitPathNotAllowed;
+    if (builtin.os.tag == .windows and std.mem.findScalar(u8, name, ':') != null)
+        return error.ExplicitPathNotAllowed;
+    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, ".."))
+        return error.ExplicitPathNotAllowed;
 }
 
 /// Mounts a raw byte source at a VFS prefix.
@@ -1084,6 +1243,58 @@ test "manager keeps shared entries until the last release" {
     try std.testing.expectEqual(@as(usize, 1), manager.entryCount());
     second.release();
     try std.testing.expectEqual(@as(usize, 0), manager.entryCount());
+}
+
+test "mountAssets rejects explicit paths" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
+    defer manager.deinit();
+
+    try std.testing.expectError(
+        error.ExplicitPathNotAllowed,
+        manager.mountAssets("", "nested/assets", .directory),
+    );
+    try std.testing.expectError(
+        error.ExplicitPathNotAllowed,
+        manager.mountAssets("", "/assets", .zip),
+    );
+    try std.testing.expectError(
+        error.ExplicitPathNotAllowed,
+        manager.mountAssets("", "..", .directory),
+    );
+}
+
+test "mountAssets searches app data after the primary root" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const data_root = try tmp.parent_dir.realPathFileAlloc(io, &tmp.sub_path, allocator);
+    defer allocator.free(data_root);
+
+    try tmp.dir.createDirPath(io, "vfassets-test-assets");
+    const file = try tmp.dir.createFile(io, "vfassets-test-assets/hello.txt", .{});
+    try file.writeStreamingAll(io, "from app data");
+    file.close(io);
+
+    var manager: AssetManager = .init(.{
+        .allocator = allocator,
+        .io = io,
+        .root = .cwd,
+        .app_data = data_root,
+    });
+    defer manager.deinit();
+
+    try manager.registerLoader(Text, textLoader());
+    try manager.mountAssets("", "vfassets-test-assets", .directory);
+
+    const resource = try manager.load(Text, "hello.txt");
+    defer resource.release();
+    try std.testing.expectEqualStrings("from app data", resource.get().bytes);
 }
 
 test "manager scopes release assets automatically" {

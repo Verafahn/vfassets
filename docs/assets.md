@@ -2,16 +2,29 @@
 
 ## Asset root
 
-`AssetManager.Config.root` selects how relative asset paths are resolved:
+`AssetManager.mountAssets` loads a named external container in this order:
 
-- `.executable_dir` (default): relative paths are opened next to the running
-  executable. This matches deployments where assets are installed beside the
-  binary.
-- `.cwd`: relative paths are opened against the current working directory.
+1. The executable directory (default primary root).
+2. The system application data directory.
 
-Paths passed as absolute paths ignore the configured root. Use
-`openAssetDir`, `mountAssetDirectory`, `mountZip`, `mountTarGz`, or
-`mountAssetPath` for path-based mounting.
+`Config.root = .cwd` changes the primary root; the application data root is
+still searched second. The application data root can be overridden with
+`Config.app_data`; otherwise it is resolved from `APPDATA` on Windows,
+`XDG_DATA_HOME` or `~/.local/share` on Linux, and
+`~/Library/Application Support` on macOS.
+
+`mountAssets` rejects explicit paths. Pass a plain file or directory name and
+an explicit `Container` value:
+
+```zig
+// The container type is explicit; the suffix is not inspected.
+try manager.mountAssets("", "assets.tar.gz", .tar_gz);
+try manager.mountAssets("", "assets", .directory);
+```
+
+Use `mountDirectory` with an opened directory, or `mountZip` / `mountTarGz`
+with an explicit path, when the path is intentionally supplied by the caller.
+These explicit APIs still resolve relative paths against the primary root.
 
 ## Sources
 
@@ -26,8 +39,8 @@ A source returns owned bytes for a path. The manager ships with:
   prefix.
 
 Mounting transfers source ownership to the manager. `mountDirectory` accepts an
-already-open `Io.Dir`; `mountAssetDirectory` opens a path against the asset
-root. `mountAssetPath` selects a directory, zip, or tar.gz based on the suffix.
+already-open `Io.Dir`; `mountAssetDirectory` opens a path against the primary
+root. `mountAssets` searches the primary and application data roots by name.
 
 ## Registry
 

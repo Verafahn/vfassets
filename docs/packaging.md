@@ -48,6 +48,14 @@ zig build install
 ./zig-out/bin/vfassets-demo --locale en
 ```
 
-With no `--assets` argument the demo searches the executable directory for
-`assets.tar.gz`, `assets.zip`, then `assets/`. An explicit `--assets` path is
-resolved against the same asset root.
+With no `--assets` argument the demo searches the executable directory and
+application data roots for `assets.tar.gz`, `assets.zip`, then `assets/` with
+explicit container types. When specifying an asset name, also pass its type:
+
+```sh
+./zig-out/bin/vfassets-demo --assets assets --assets-type directory
+./zig-out/bin/vfassets-demo --assets assets.zip --assets-type zip
+```
+
+Explicit paths are rejected by `mountAssets`; use the explicit mount APIs from
+library code when a caller-provided path is required.

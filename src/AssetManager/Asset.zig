@@ -1,9 +1,9 @@
 //! Generic, type-erased asset parser interface.
 //!
 //! Callers register an `Asset(T)` for every asset type they want to load. The
-//! manager owns the parse context only for the duration of the registration;
-//! the supplied `vptr` must therefore remain valid for the manager lifetime
-//! unless the caller can guarantee it outlives the manager.
+//! manager copies the `vptr`/`vtable` pair and keeps it for future loads. The
+//! object behind `vptr` remains caller-owned and must outlive the manager or
+//! the loader that refers to it.
 const std = @import("std");
 
 const log = std.log.scoped(.@"vfassets:parser");

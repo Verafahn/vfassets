@@ -31,6 +31,7 @@ pub const LoadError = error{
     UnsupportedFormat,
     ParseFailed,
     AssetInUse,
+    ScopeClosed,
 } || Allocator.Error || Io.Cancelable || Io.UnexpectedError;
 
 pub const FallbackError = Allocator.Error || error{LoaderNotRegistered};
@@ -121,6 +122,9 @@ pub fn mountTarGz(self: *AssetManager, prefix: []const u8, path: []const u8) !vo
 }
 
 /// Registers or replaces the parser for `T`.
+///
+/// The manager copies the `vptr`/`vtable` pair. The object behind `vptr` must
+/// outlive the manager or the next replacement of this loader.
 pub fn registerLoader(self: *AssetManager, comptime T: type, loader: Asset(T)) Allocator.Error!void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
@@ -149,6 +153,9 @@ pub fn registerLoader(self: *AssetManager, comptime T: type, loader: Asset(T)) A
 }
 
 /// Registers a fallback policy for a type that already has a loader.
+/// A `value` fallback points at caller-owned memory and must outlive every
+/// failed load that uses it. A `factory` fallback is invoked per failure and
+/// the returned value is owned by the manager.
 pub fn setFallback(self: *AssetManager, comptime T: type, fallback: fallback_mod.Fallback(T)) FallbackError!void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
@@ -192,13 +199,25 @@ pub fn setDatabase(self: *AssetManager, maps: []const Registry.Map) Registry.Err
 pub fn load(self: *AssetManager, comptime T: type, resource: []const u8) LoadError!Resource(T) {
     self.mutex.lock(self.io) catch |err| return err;
     defer self.mutex.unlock(self.io);
+    return self.loadLocked(T, resource, self.current_scope);
+}
+
+fn loadLocked(
+    self: *AssetManager,
+    comptime T: type,
+    resource: []const u8,
+    scope_id: ?u64,
+) LoadError!Resource(T) {
+    if (scope_id) |id| {
+        if (!self.scopes.contains(id)) return error.ScopeClosed;
+    }
 
     const slot = self.loaders.getPtr(@typeName(T)) orelse {
         log.err("no loader registered for {s}", .{@typeName(T)});
         return error.LoaderNotRegistered;
     };
     const loaded = try self.getOrLoadLocked(T, slot, resource);
-    const acquisition = self.acquireLocked(loaded) catch |err| {
+    const acquisition = self.acquireLocked(loaded, scope_id) catch |err| {
         if (loaded.created and loaded.entry.refs == 0 and !loaded.entry.cached)
             self.destroyEntryLocked(loaded.entry);
         return err;
@@ -207,6 +226,17 @@ pub fn load(self: *AssetManager, comptime T: type, resource: []const u8) LoadErr
         .manager = self,
         .acquisition = acquisition,
     };
+}
+
+fn loadWithScope(
+    self: *AssetManager,
+    comptime T: type,
+    resource: []const u8,
+    scope_id: ?u64,
+) LoadError!Resource(T) {
+    self.mutex.lock(self.io) catch |err| return err;
+    defer self.mutex.unlock(self.io);
+    return self.loadLocked(T, resource, scope_id);
 }
 
 /// Loads without creating a user handle; the value stays cached at zero
@@ -245,13 +275,21 @@ pub fn purge(self: *AssetManager, comptime T: type, resource: []const u8) LoadEr
 }
 
 /// Starts an asynchronous load. `resource` must stay alive until the returned
-/// future is awaited or canceled.
+/// future is awaited or canceled. The current scope is captured at call time;
+/// if that scope ends before the task runs, awaiting yields `error.ScopeClosed`.
 pub fn loadAsync(
     self: *AssetManager,
     comptime T: type,
     resource: []const u8,
 ) Io.Future(LoadError!Resource(T)) {
-    return self.io.async(AsyncTask(T).load, .{.{ .manager = self, .resource = resource }});
+    self.mutex.lockUncancelable(self.io);
+    const scope_id = self.current_scope;
+    self.mutex.unlock(self.io);
+    return self.io.async(AsyncTask(T).load, .{.{
+        .manager = self,
+        .resource = resource,
+        .scope_id = scope_id,
+    }});
 }
 
 /// Starts an asynchronous preload. `resource` must stay alive until the
@@ -261,7 +299,11 @@ pub fn preloadAsync(
     comptime T: type,
     resource: []const u8,
 ) Io.Future(LoadError!void) {
-    return self.io.async(AsyncTask(T).preload, .{.{ .manager = self, .resource = resource }});
+    return self.io.async(AsyncTask(T).preload, .{.{
+        .manager = self,
+        .resource = resource,
+        .scope_id = null,
+    }});
 }
 
 pub const Scope = struct {
@@ -316,6 +358,11 @@ pub inline fn hasLoader(self: *AssetManager, comptime T: type) bool {
     return self.loaders.contains(@typeName(T));
 }
 
+/// A reference-counted asset handle.
+///
+/// A handle is not copy-safe: call `release` exactly once per successful
+/// `load`. Handles acquired in a scope must not be used after that scope
+/// ends.
 pub fn Resource(comptime T: type) type {
     return struct {
         manager: *AssetManager,
@@ -599,17 +646,19 @@ fn insertEntryLocked(
     return entry;
 }
 
-fn acquireLocked(self: *AssetManager, loaded: Loaded) LoadError!*Acquisition {
+fn acquireLocked(self: *AssetManager, loaded: Loaded, scope_id: ?u64) LoadError!*Acquisition {
     const acquisition = try self.allocator.create(Acquisition);
     errdefer self.allocator.destroy(acquisition);
     acquisition.* = .{
         .entry = loaded.entry,
-        .scope_id = self.current_scope,
+        .scope_id = scope_id,
     };
 
-    if (self.current_scope) |scope_id| {
-        if (self.scopes.getPtr(scope_id)) |record| {
+    if (scope_id) |id| {
+        if (self.scopes.getPtr(id)) |record| {
             try record.acquisitions.append(self.allocator, acquisition);
+        } else {
+            return error.ScopeClosed;
         }
     }
 
@@ -674,10 +723,11 @@ fn AsyncTask(comptime T: type) type {
         const Args = struct {
             manager: *AssetManager,
             resource: []const u8,
+            scope_id: ?u64,
         };
 
         fn load(args: Args) LoadError!Resource(T) {
-            return args.manager.load(T, args.resource);
+            return args.manager.loadWithScope(T, args.resource, args.scope_id);
         }
 
         fn preload(args: Args) LoadError!void {
@@ -776,6 +826,28 @@ test "manager uses a fallback factory for parse failures" {
     try std.testing.expectEqual(@as(u32, 42), resource.get().*.?);
 }
 
+test "manager keeps shared entries until the last release" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
+    defer manager.deinit();
+
+    try manager.mountMemory("", &.{
+        .{ .path = "shared.txt", .bytes = "shared" },
+    });
+    try manager.registerLoader(Text, textLoader());
+
+    const first = try manager.load(Text, "shared.txt");
+    const second = try manager.load(Text, "shared.txt");
+    try std.testing.expectEqual(@as(usize, 1), manager.entryCount());
+
+    first.release();
+    try std.testing.expectEqual(@as(usize, 1), manager.entryCount());
+    second.release();
+    try std.testing.expectEqual(@as(usize, 0), manager.entryCount());
+}
+
 test "manager scopes release assets automatically" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -796,6 +868,33 @@ test "manager scopes release assets automatically" {
 
     manager.endScope(scope);
     // The handles are invalid after their scope ends.
+    try std.testing.expectEqual(@as(usize, 0), manager.entryCount());
+}
+
+test "nested scopes release only their own assets" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
+    defer manager.deinit();
+
+    try manager.mountMemory("", &.{
+        .{ .path = "a.txt", .bytes = "a" },
+        .{ .path = "b.txt", .bytes = "b" },
+    });
+    try manager.registerLoader(Text, textLoader());
+
+    const outer = try manager.beginScope();
+    _ = try manager.load(Text, "a.txt");
+
+    const inner = try manager.beginScope();
+    _ = try manager.load(Text, "b.txt");
+    try std.testing.expectEqual(@as(usize, 2), manager.entryCount());
+
+    manager.endScope(inner);
+    try std.testing.expectEqual(@as(usize, 1), manager.entryCount());
+
+    manager.endScope(outer);
     try std.testing.expectEqual(@as(usize, 0), manager.entryCount());
 }
 
@@ -838,6 +937,27 @@ test "manager loads asynchronously through std.Io" {
     const resource = try future.await(io);
     defer resource.release();
     try std.testing.expectEqualStrings("async value", resource.get().bytes);
+}
+
+test "async loads retain the scope they were started in" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var manager: AssetManager = .init(.{ .allocator = allocator, .io = io });
+    defer manager.deinit();
+
+    try manager.mountMemory("", &.{
+        .{ .path = "async.txt", .bytes = "async value" },
+    });
+    try manager.registerLoader(Text, textLoader());
+
+    const scope = try manager.beginScope();
+    var future = manager.loadAsync(Text, "async.txt");
+    _ = try future.await(io);
+    try std.testing.expectEqual(@as(usize, 1), manager.entryCount());
+
+    manager.endScope(scope);
+    try std.testing.expectEqual(@as(usize, 0), manager.entryCount());
 }
 
 const Text = struct {

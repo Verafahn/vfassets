@@ -22,8 +22,11 @@ const local_header_sig: u32 = 0x04034b50;
 /// Indexed zip archive over bytes owned by the caller.
 const Archive = @This();
 
+/// Allocator for the entry index and owned names.
 allocator: Allocator,
+/// Complete archive bytes borrowed from the caller.
 bytes: []const u8,
+/// Entry metadata keyed by normalized path.
 entries: std.StringHashMapUnmanaged(Entry) = .empty,
 
 /// Parse and decode errors reported by the zip reader.

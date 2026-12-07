@@ -10,7 +10,9 @@ const log = std.log.scoped(.@"vfassets:fs:tar_gz");
 /// Indexed tar.gz archive with owned entry data.
 const Archive = @This();
 
+/// Allocator for entry data and the index.
 allocator: Allocator,
+/// Owned file data keyed by normalized path.
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
 /// Parse and decompression errors reported by the tar.gz reader.

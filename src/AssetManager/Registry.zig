@@ -12,7 +12,9 @@ const log = std.log.scoped(.@"vfassets:registry");
 /// Bidirectional-free mapping from logical resource names to source paths.
 const Registry = @This();
 
+/// Allocator for keys and paths.
 allocator: Allocator,
+/// Logical names mapped to source paths.
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
 /// One registry mapping.

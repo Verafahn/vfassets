@@ -9,7 +9,9 @@ const log = std.log.scoped(.@"vfassets:fs:memory");
 
 const Memory = @This();
 
+/// Allocator for the source and copied entries.
 allocator: Allocator,
+/// Copied entries keyed by path.
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
 /// One embedded file served by a memory source.

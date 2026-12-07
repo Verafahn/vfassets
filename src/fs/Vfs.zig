@@ -9,7 +9,9 @@ const log = std.log.scoped(.@"vfassets:fs:vfs");
 
 const Vfs = @This();
 
+/// Allocator for mounts and resolved data.
 allocator: Allocator,
+/// Mounted sources keyed by normalized prefix.
 mounts: std.ArrayListUnmanaged(Mount) = .empty,
 
 /// A source mounted at a normalized prefix.

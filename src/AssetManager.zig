@@ -589,7 +589,9 @@ pub inline fn hasLoader(self: *AssetManager, comptime T: type) bool {
 /// ends.
 pub fn Resource(comptime T: type) type {
     return struct {
+        /// Manager that owns the referenced entry.
         manager: *AssetManager,
+        /// Acquisition record tracking this handle.
         acquisition: *Acquisition,
 
         /// Returns the managed asset value.

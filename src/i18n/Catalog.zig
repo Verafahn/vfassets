@@ -17,7 +17,9 @@ const log = std.log.scoped(.@"vfassets:i18n:catalog");
 /// Parsed key/value translation catalog for one locale.
 const Catalog = @This();
 
+/// Allocator for parsed keys and values.
 allocator: Allocator,
+/// Parsed key/value pairs.
 entries: std.StringHashMapUnmanaged([]u8) = .empty,
 
 /// Errors reported while parsing catalog text.

@@ -1,5 +1,6 @@
 const std = @import("std");
 const Assets = @import("src/AssetManager/build/Assets.zig");
+/// Packs an asset directory next to an executable.
 pub const package = Assets.package;
 
 pub fn build(b: *std.Build) !void {

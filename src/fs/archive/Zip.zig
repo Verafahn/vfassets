@@ -383,6 +383,20 @@ test "zip archive reads stored entries and verifies crc" {
     );
 }
 
+test "zip archive ignores directory entries" {
+    const allocator = std.testing.allocator;
+    const archive_bytes = try buildStoreZip(allocator, "folder/", "");
+    defer allocator.free(archive_bytes);
+
+    const source = try create(allocator, try allocator.dupe(u8, archive_bytes));
+    defer source.deinit(std.testing.io, allocator);
+
+    try std.testing.expectError(
+        error.AssetNotFound,
+        source.read(std.testing.io, allocator, "folder/"),
+    );
+}
+
 test "zip archive rejects a corrupted crc" {
     const allocator = std.testing.allocator;
     const archive_bytes = try buildStoreZip(allocator, "a.txt", "content");

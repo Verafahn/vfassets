@@ -438,7 +438,13 @@ fn Adapter(comptime T: type) type {
 
         fn destroy(data: *anyopaque, allocator: Allocator) void {
             const value: *T = @ptrCast(@alignCast(data));
-            if (comptime hasDeinit(T)) value.deinit();
+            if (comptime isOptional(T)) {
+                if (value.*) |*payload| {
+                    destroyPayload(@TypeOf(payload.*), payload);
+                }
+            } else {
+                destroyPayload(T, value);
+            }
             allocator.destroy(value);
         }
 
@@ -483,6 +489,10 @@ fn hasDeinit(comptime T: type) bool {
         .@"struct", .@"union", .@"opaque" => @hasDecl(T, "deinit"),
         else => false,
     };
+}
+
+fn destroyPayload(comptime T: type, value: *T) void {
+    if (comptime hasDeinit(T)) value.deinit();
 }
 
 fn getOrLoadLocked(
